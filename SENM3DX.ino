@@ -1,5 +1,24 @@
 #include <SPI.h>
 #include "SenisM3Dx.h"
+// #include "EasyCAT.h"
+
+// EasyCAT EASYCAT(8);                    // EasyCAT instantiation
+
+                                    // The constructor allow us to choose the pin used for the EasyCAT SPI chip select 
+                                    // Without any parameter pin 9 will be used 
+                   
+                                    // We can choose between:
+                                    // 8, 9, 10, A5, 6, 7                                    
+
+                                    // On the EasyCAT board the SPI chip select is selected through a bank of jumpers                Millis = millis();                                    // For this application we choose a cycle time of 150 mS
+
+                                    // (The EasyCAT board REV_A allows only pins 8, 9, 10 through 0 ohm resistors)
+
+ //EasyCAT EASYCAT(8);              // example:                                  
+                                    // pin 8 will be used as SPI chip select
+                                    // The chip select chosen by the firmware must match the setting on the board  
+
+
 SPIClass* hspi = NULL;
 SENM3Dx* senm3dx = NULL;
 
@@ -60,9 +79,21 @@ void setup() {
   hspi->begin();
   // initialize the chip select pin:
   pinMode(hspi->pinSS(), OUTPUT);
-
   // initialize sensor class
   senm3dx = new SENM3Dx(hspi);
+
+  // initialize EasyCAT
+  // if (EASYCAT.Init() == true)                                     // initialization
+  // {                                                               // succesfully completed
+  //   Serial.print ("initialized");                                 //
+  // }                                                               //
+  
+  // else                                                            // initialization failed   
+  // {                                                               // the EasyCAT board was not recognized
+  //   Serial.print ("initialization failed");
+  // }
+
+  
 
   // Wait for display
   delay(500);
@@ -91,6 +122,9 @@ void loop() {
   // const unsigned long nowMicros = micros();
   // updating ADC values takes less than 50 us at 7.8 MHz
   senm3dx->updateAdcValues();
+
+  // execute the EasyCAT task
+  // EASYCAT.MainTask();
 
   // const unsigned long lastUpdateDuration = micros() - nowMicros;
 
@@ -170,7 +204,7 @@ void handleButtons() {
 bool checkButton(buttonInput& button) {
   const unsigned long now = millis();
 
-  if ((now - button.lastActiveMillis) > 500 && digitalRead(button.pin)) {
+  if ((now - button.lastActiveMillis) > 500 && !digitalRead(button.pin)) {
     button.lastActiveMillis = now;
     return true;
   } else {

@@ -7,6 +7,7 @@
 #ifndef SENM3Dx_h
 #define SENM3Dx_h
 
+#include <Arduino.h>
 #include <array>
 #include <type_traits>
 #include <cstddef>
@@ -22,7 +23,8 @@ enum class Gain : uint8_t {
   G1500 = 0b01,
   G150 = 0b10,
   G15 = 0b11,
-  COUNT = 4
+  OFF = 4,
+  COUNT = 5
 };
 
 enum class AxisId : uint8_t {
@@ -46,8 +48,8 @@ public:
   float convertAdcToField(unsigned int adcValue);
   Gain getGain();
   void setGain(Gain gain);
-  void activate();
-  void deactivate();
+  void setEnabled(bool enabled);
+  bool getEnabled();
   AxisId id;
 private:
   std::array<float, 4> adcSens = { 1000.0f, 550.0f, 60.0f, 6.0f };
@@ -55,6 +57,7 @@ private:
   SENM3Dx& ctrl_;
   uint8_t addrData_;
   uint8_t addrGain_;
+  static constexpr uint8_t CHANNEL_CTRL = 0x09;
 };
 
 class SENM3Dx {
@@ -103,7 +106,6 @@ private:
   static constexpr uint8_t GAIN_CTRL_X = 0x0E;
   static constexpr uint8_t GAIN_CTRL_Z = 0x0F;
   static constexpr uint8_t GAIN_CTRL_Y = 0x10;
-  static constexpr uint8_t CHANNEL_CTRL = 0x09;
   static constexpr uint8_t ADC_DATAX = 0x40;
   static constexpr uint8_t ADC_DATAZ = 0x42;
   static constexpr uint8_t ADC_DATAY = 0x44;

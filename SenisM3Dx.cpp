@@ -10,12 +10,27 @@
 
 // Axis class
 
-void SENM3DxAxis::activate() {
-  // TODO
+void SENM3DxAxis::setEnabled(bool enabled) {
+  uint8_t buffer[1];
+  const uint8_t axisIndex = toIndex(id);
+
+  ctrl_.readRegister(buffer, CHANNEL_CTRL, 1);
+  if (enabled) {
+    buffer[0] |= 1 << axisIndex;
+  }
+  else {
+    buffer[0] &= ~(1 << axisIndex);
+  }
+
+  ctrl_.writeRegister(buffer, CHANNEL_CTRL, 1);
 }
 
-void SENM3DxAxis::deactivate() {
-  // TODO
+bool SENM3DxAxis::getEnabled() {
+  uint8_t buffer[1];
+  const uint8_t axisIndex = toIndex(id);
+
+  ctrl_.readRegister(buffer, CHANNEL_CTRL, 1);
+  return (buffer[0] & (1 << axisIndex)) != 0;
 }
 
 Gain SENM3DxAxis::getGain() {
