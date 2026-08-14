@@ -1,8 +1,9 @@
 #include <SPI.h>
 #include "SenisM3Dx.h"
-// #include "EasyCAT.h"
+#include "EasyCAT.h"
 
-// EasyCAT EASYCAT(8);                    // EasyCAT instantiation
+// EasyCAT library is hardcoded to use global "SPI" object, which is VSPI on the ESP32
+EasyCAT EASYCAT(5);                    // EasyCAT instantiation
 
                                     // The constructor allow us to choose the pin used for the EasyCAT SPI chip select 
                                     // Without any parameter pin 9 will be used 
@@ -19,7 +20,7 @@
                                     // The chip select chosen by the firmware must match the setting on the board  
 
 
-SPIClass* hspi = NULL;
+SPIClass* hspi = NULL; // for SENM3DX
 SENM3Dx* senm3dx = NULL;
 
 // // sensitivity values (mT/ADU) for gains 3000, 1500, 150, 15
@@ -44,7 +45,7 @@ constexpr int SCREEN_HEIGHT = 64;  // OLED display height, in pixels
 // ESP32 Wroom: 21 (SDA), 22 (SCL)
 constexpr int OLED_RESET = -1;        // Reset pin # (or -1 if sharing Arduino reset pin)
 constexpr int SCREEN_ADDRESS = 0x3C;  ///< See datasheet for Address
-constexpr int LINEHEIGHT = 12;
+constexpr int LINEHEIGHT = 14;
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 
 // state control
@@ -66,15 +67,19 @@ struct buttonInput {
 constexpr uint8_t numInputButtons = 3;
 buttonInput buttons[numInputButtons] = {
   { .pin = 4, .lastActiveMillis = 0 },  // axis selector
-  { .pin = 5, .lastActiveMillis = 0 },  // gain selector
+  { .pin = 17, .lastActiveMillis = 0 },  // gain selector
   { .pin = 2, .lastActiveMillis = 0 }   // mode selector
 };
+
+// debug helper
+unsigned long elapsedMicros;
 
 void setup() {
   Serial.begin(9600);
 
   // default HSPI pins: SCLK = 14, MISO = 12, MOSI = 13, SS = 15
   hspi = new SPIClass(HSPI);
+  // default VSPI pins: SCLK = 18, MISO = 19, MOSI = 23, SS = 5
   // start the SPI library:
   hspi->begin();
   // initialize the chip select pin:
@@ -83,15 +88,16 @@ void setup() {
   senm3dx = new SENM3Dx(hspi);
 
   // initialize EasyCAT
-  // if (EASYCAT.Init() == true)                                     // initialization
-  // {                                                               // succesfully completed
-  //   Serial.print ("initialized");                                 //
-  // }                                                               //
+  SPI.begin();
+  if (EASYCAT.Init() == true)                                     // initialization
+  {                                                               // succesfully completed
+    Serial.print ("initialized");                                 //
+  }                                                               //
   
-  // else                                                            // initialization failed   
-  // {                                                               // the EasyCAT board was not recognized
-  //   Serial.print ("initialization failed");
-  // }
+  else                                                            // initialization failed   
+  {                                                               // the EasyCAT board was not recognized
+    Serial.print ("initialization failed");
+  }
 
   
 
@@ -117,9 +123,9 @@ void setup() {
 void loop() {
 
   const unsigned long now = millis();
+  const unsigned long startMicros = micros();
   handleButtons();
   
-  // const unsigned long nowMicros = micros();
   // updating ADC values takes less than 50 us at 7.8 MHz
   senm3dx->updateAdcValues();
 
@@ -127,6 +133,8 @@ void loop() {
   // EASYCAT.MainTask();
 
   // const unsigned long lastUpdateDuration = micros() - nowMicros;
+
+  elapsedMicros = micros() - startMicros;
 
   if ((now - lastUpdateMillis) > 100) {
     updateDisplay();
@@ -141,7 +149,7 @@ void loop() {
 }
 
 void updateDisplay() {
-  const char axisLabels[] = "xyz";
+  const char axisLabels[] = "xzy";
   char lineBuffer[32];
 
   for (SENM3DxAxis& axis : senm3dx->axes()) {
@@ -151,7 +159,7 @@ void updateDisplay() {
     switch (displayMode) {
       case DispMode::FIELD:
         snprintf(lineBuffer, sizeof(lineBuffer),
-                 "%c M%c: %+7.2f mT G%d",
+                 "%c M%c: %+6.1f mT G%d",
                  isSelected, axisLabels[i], axis.getValue(), axis.getGain()
                  );
         break;
@@ -170,11 +178,11 @@ void updateDisplay() {
     display.print(lineBuffer);
   }
 
-  snprintf(lineBuffer, sizeof(lineBuffer), "Gain: %7d", senm3dx->axis(selectedAxis).getGain());
+  snprintf(lineBuffer, sizeof(lineBuffer), "Temp: %7.1f C", senm3dx->getTemperature());
   display.setCursor(4, 3 * LINEHEIGHT);
   display.print(lineBuffer);
 
-  snprintf(lineBuffer, sizeof(lineBuffer), "Temp: %7.1f C", senm3dx->getTemperature());
+  snprintf(lineBuffer, sizeof(lineBuffer), "Update: %3d us", elapsedMicros);
   display.setCursor(4, 4 * LINEHEIGHT);
   display.print(lineBuffer);
 

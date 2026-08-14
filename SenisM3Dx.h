@@ -29,8 +29,8 @@ enum class Gain : uint8_t {
 
 enum class AxisId : uint8_t {
   X = 0,
-  Y = 2,
-  Z = 1
+  Z = 1,
+  Y = 2
 };
 
 class SENM3Dx;
