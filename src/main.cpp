@@ -9,8 +9,7 @@
 #include "app.h"
 #include "arbiter.h"
 #include "ecat_port.h"
-#include "fw_version.h"
-#include "reset_reason.h"
+#include "service.h"
 #include "snapshot.h"
 #include "ui_task.h"
 
@@ -18,6 +17,8 @@ namespace app {
 
 QueueHandle_t commandQueue = nullptr;
 QueueHandle_t snapshotQueue = nullptr;
+QueueHandle_t serviceRequestQueue = nullptr;
+QueueHandle_t serviceResultQueue = nullptr;
 debug::Ring<kDebugRingCapacity> debugRing;
 bool isEcatPresent = false;
 esp_reset_reason_t resetReason = ESP_RST_UNKNOWN;
@@ -26,28 +27,23 @@ esp_reset_reason_t resetReason = ESP_RST_UNKNOWN;
 std::atomic<bool> injectImplausibleFrames{false};
 std::atomic<bool> hangAcquisition{false};
 std::atomic<bool> requestRawDump{false};
-std::atomic<bool> requestEepromDump{false};
 #endif
 
 }  // namespace app
 
+// Serial is started by the UI task (core 0); the banner and setup failures are logged there.
+// EasyCAT's Init() prints before that and is not seen (Serial writes before begin() are no-ops).
 void setup() {
-    Serial.begin(115200);
     app::resetReason = esp_reset_reason();
-    Serial.printf("SENM3Dx controller %s, reset reason: %s\n", FW_VERSION, resetReasonLabel(app::resetReason));
-
-    if (!ui_task::initDisplay()) {
-        Serial.println("SSD1306 not found");
-    }
+    ui_task::initDisplay();
     app::isEcatPresent = ecat_port::init();
-    if (!app::isEcatPresent) {
-        Serial.println("EasyCAT initialisation failed");
-    }
 
     app::commandQueue = xQueueCreate(app::kCommandQueueDepth, sizeof(arbiter::Command));
     app::snapshotQueue = xQueueCreate(1, sizeof(ui::Snapshot));
     const ui::Snapshot empty{};
     xQueueOverwrite(app::snapshotQueue, &empty);
+    app::serviceRequestQueue = xQueueCreate(app::kServiceRequestQueueDepth, sizeof(service::Request));
+    app::serviceResultQueue = xQueueCreate(1, sizeof(service::Result));
 
     acquisition::start();  // sensor bus (HSPI) init, task on core 1
     ui_task::start();

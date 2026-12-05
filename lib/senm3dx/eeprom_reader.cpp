@@ -1,6 +1,4 @@
-#ifdef SENM3DX_DEBUG
-
-#include "eeprom_dump.h"
+#include "eeprom_reader.h"
 
 #include "senm3dx_frame.h"
 
@@ -18,22 +16,33 @@ uint8_t expectedChecksum(const uint8_t (&eeprom)[kEepromSize]) {
     return static_cast<uint8_t>(-byteSum(eeprom, kEepromChecksumIndex) & 0xFF);
 }
 
-void EepromDump::start() {
+bool EepromReader::start(uint16_t address, size_t length) {
+    const bool isInRange = address >= kEepromFirstAddress && length > 0 &&
+                           address + length <= kEepromFirstAddress + kEepromSize;
+    if (!isInRange) {
+        return false;
+    }
+    address_ = address;
+    length_ = length;
     count_ = 0;
     busyCycles_ = 0;
     isRunning_ = true;
     failure_ = Failure::kNone;
+    return true;
 }
 
-EepromDump::Step EepromDump::fail(Failure failure) {
+EepromReader::Step EepromReader::fail(Failure failure) {
     isRunning_ = false;
     failure_ = failure;
     return Step::kFailed;
 }
 
-EepromDump::Step EepromDump::runCycle(Driver& driver, uint8_t status) {
+EepromReader::Step EepromReader::runCycle(Driver& driver, uint8_t status, bool isOperational) {
     if (!isRunning_) {
         return Step::kIdle;
+    }
+    if (!isOperational) {
+        return fail(Failure::kNotOperational);
     }
     if ((status & frame::kStatusBusy) != 0) {
         if (++busyCycles_ > kBusyTimeoutCycles) {
@@ -42,12 +51,11 @@ EepromDump::Step EepromDump::runCycle(Driver& driver, uint8_t status) {
         return Step::kSkippedBusy;
     }
     busyCycles_ = 0;
-    const uint16_t address = static_cast<uint16_t>(kEepromFirstAddress + count_);
-    if (!driver.readEeprom(address, bytes_[count_])) {
+    if (!driver.readEeprom(static_cast<uint16_t>(address_ + count_), bytes_[count_])) {
         return fail(Failure::kNoAck);
     }
     ++count_;
-    if (count_ < kEepromSize) {
+    if (count_ < length_) {
         return Step::kRead;
     }
     isRunning_ = false;
@@ -55,5 +63,3 @@ EepromDump::Step EepromDump::runCycle(Driver& driver, uint8_t status) {
 }
 
 }  // namespace senm3dx
-
-#endif  // SENM3DX_DEBUG

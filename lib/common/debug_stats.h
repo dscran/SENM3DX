@@ -77,7 +77,8 @@ struct LinkTrace {
 
 struct Counters {
     PhaseTimings timings[kNumPhases];
-    uint32_t writeFrames;  // SPI write frames, from the driver's only write path
+    uint32_t writeFrames;    // SPI write frames, from the driver's only write path
+    uint32_t commandWrites;  // writes the command arbiter asked for (gain/channel commands)
     GapStat gainGap;       // invalid samples per gain change
     uint32_t bootToOpMs;   // first EtherCAT OP after boot; 0 = not reached yet
     LinkTrace link;

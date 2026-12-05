@@ -12,20 +12,27 @@ namespace debug {
 
 enum class Event : uint16_t {
     kLinkState = 1,      // a = LinkState, b = LinkFailure
-    kCommandDone = 2,    // a = source (0 panel, 1 PLC), b = tag, c = error
-    kOverrun = 3,        // a = overrun count, b = cycle time in us
+    kCommandDone = 2,    // a = arbiter::Source (0 panel, 1 PLC, 2 serial), b = tag, c = error
+    kOverrun = 3,        // a = operational overruns, b = cycle time in us, c = startup overruns
     kEcatState = 4,      // a = EasyCAT MainTask status
     kCalibration = 5,    // a = calblock::Status
     kRawFrame = 6,       // a = frameHeader(), b/c = 8 frame bytes from packBytes()
-    kEepromDump = 7,     // a = index of the 8 EEPROM bytes in b/c (0-248), or
-                         // kEepromDumpFailed with b = failing index, c = EepromDumpFailure
 };
 
-// Sensor EEPROM dump (serial 'e'), 8 bytes per record.
-constexpr int32_t kEepromDumpFailed = -1;
-enum class EepromDumpFailure : int32_t { kNoAck = 1, kBusyTimeout = 2, kNotOperational = 3 };
+// Short description for log lines, naming the meaning of a, b, c.
+inline const char* eventDescription(Event event) {
+    switch (event) {
+        case Event::kLinkState: return "sensor link: state (0 absent, 1 identifying, 2 ok, 3 lost), failure";
+        case Event::kCommandDone: return "command done: source (0 panel, 1 PLC, 2 serial), tag, error";
+        case Event::kOverrun: return "cycle overrun: operational overruns, cycle us, startup overruns";
+        case Event::kEcatState: return "EtherCAT status: ESM state (1 init, 2 preop, 4 safeop, 8 op), +128 SM watchdog";
+        case Event::kCalibration: return "calibration block: 0 absent, 1 valid, 2 corrupt";
+        case Event::kRawFrame: return "raw SPI frame";
+    }
+    return "?";
+}
 
-// Raw SPI frames for the debug console, 8 bytes per record.
+// Raw SPI frames for DBG:RAW, 8 bytes per record.
 enum class RawFrame : uint8_t { kBurst = 1, kEeprom = 2, kEepromSkippedBusy = 3 };
 constexpr size_t kRawBytesPerRecord = 8;
 

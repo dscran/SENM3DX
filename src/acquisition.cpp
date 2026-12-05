@@ -14,12 +14,15 @@
 #include "conversion.h"
 #include "ecat_pdo.h"
 #include "ecat_port.h"
-#include "eeprom_dump.h"
+#include "eeprom_reader.h"
 #include "envelope.h"
 #include "hspi_transport.h"
+#include "measure.h"
+#include "overruns.h"
 #include "senm3dx_driver.h"
 #include "senm3dx_frame.h"
 #include "sensor_link.h"
+#include "service.h"
 #include "snapshot.h"
 #include "timed_transport.h"
 
@@ -55,6 +58,18 @@ uint8_t outputImage[ecat_pdo::kOutputSize] = {};
 uint8_t ecatStatus = 0;
 uint16_t sampleCounter = 0;
 senm3dx::LinkState lastLinkState = senm3dx::LinkState::kAbsent;
+timing::OverrunCounter overrunCounter(kPeriodUs);
+
+// Serial service requests (design S2). One request at a time is guaranteed by the UI task.
+conversion::MeasureAccumulator measureAccumulator;
+senm3dx::EepromReader eepromReader;
+uint8_t measurementTag = 0;
+uint8_t eepromTag = 0;
+bool hasLastResultTag = false;
+uint8_t lastResultTag = 0;      // tag of the last result produced
+bool hasCancelledCommand = false;
+uint8_t cancelledCommandTag = 0;  // aborted serial command still in flight: drop its result
+service::Result serviceResult;    // static: too large for the task stack
 senm3dx::LinkFailure lastLinkFailure = senm3dx::LinkFailure::kNone;
 
 void IRAM_ATTR onTimerTick() {
@@ -115,6 +130,7 @@ void traceSample(bool isValid, bool isInGainSwitch) {
         isAwaitingFirstValid = false;
     }
     counters.writeFrames = sensor.writeFrames();
+    counters.commandWrites = commandArbiter.commandWrites();
 }
 
 void timeMainTask(uint32_t us) {
@@ -160,25 +176,131 @@ void trackLinkState() {
     log(debug::Event::kLinkState, static_cast<int32_t>(state), static_cast<int32_t>(failure));
 }
 
-// Panel commands go into the arbiter queue in arrival order, as long as it has room.
-void drainPanelCommands() {
+// Panel and serial commands go into the arbiter queue in arrival order, as long as it has room.
+void drainCommandQueue() {
     arbiter::Command command{};
     while (!commandArbiter.isQueueFull() && xQueueReceive(app::commandQueue, &command, 0) == pdTRUE) {
         commandArbiter.submit(command);
     }
 }
 
+// Every request produces exactly one result, except an aborted measurement or EEPROM read
+// (stopped at once) and an aborted serial command (its result is dropped here). So the
+// one-slot queue never receives a stale result after the result the UI waits for.
+void sendServiceResult() {
+    hasLastResultTag = true;
+    lastResultTag = serviceResult.tag;
+    if (hasCancelledCommand && serviceResult.tag == cancelledCommandTag) {
+        hasCancelledCommand = false;
+        return;
+    }
+    xQueueOverwrite(app::serviceResultQueue, &serviceResult);
+}
+
+// ABORT of request `tag`: stop a running measurement or EEPROM read; otherwise, unless its
+// result was already produced, it is a serial command still in flight.
+void cancelServiceRequest(uint8_t tag) {
+    if (measureAccumulator.isRunning() && measurementTag == tag) {
+        measureAccumulator.cancel();
+        return;
+    }
+    if (eepromReader.isRunning() && eepromTag == tag) {
+        eepromReader.abort();
+        return;
+    }
+    if (hasLastResultTag && lastResultTag == tag) {
+        return;
+    }
+    hasCancelledCommand = true;
+    cancelledCommandTag = tag;
+}
+
+// Serial GAIN/CHEN: outcome with the read-back state, as a service result.
+void sendCommandResult(const arbiter::Outcome& outcome) {
+    serviceResult.kind = service::ResultKind::kCommand;
+    serviceResult.tag = outcome.tag;
+    serviceResult.commandFailure = outcome.failure;
+    serviceResult.state = commandArbiter.state();
+    sendServiceResult();
+}
+
 void handleOutcome(const arbiter::Outcome& outcome) {
     if (!outcome.isDone) {
         return;
     }
-    const bool isPlc = outcome.source == arbiter::Source::kPlc;
-    if (isPlc) {
-        handshake.onOutcome(outcome.tag, outcome.isError);
-    } else if (outcome.isError) {
-        ++snapshot.panelErrors;
+    switch (outcome.source) {
+        case arbiter::Source::kPlc: handshake.onOutcome(outcome.tag, outcome.isError); break;
+        case arbiter::Source::kSerial: sendCommandResult(outcome); break;
+        case arbiter::Source::kPanel:
+            if (outcome.isError) {
+                ++snapshot.panelErrors;
+            }
+            break;
     }
-    log(debug::Event::kCommandDone, isPlc ? 1 : 0, outcome.tag, outcome.isError ? 1 : 0);
+    log(debug::Event::kCommandDone, static_cast<int32_t>(outcome.source), outcome.tag, outcome.isError ? 1 : 0);
+}
+
+void startServiceRequest(const service::Request& request) {
+    switch (request.kind) {
+        case service::RequestKind::kMeasure:
+            measurementTag = request.tag;
+            measureAccumulator.start(request.count);
+            break;
+        case service::RequestKind::kReadEeprom:
+            eepromTag = request.tag;
+            if (!eepromReader.start(request.address, request.length)) {
+                eepromReader.abort();  // range already checked by the parser
+            }
+            break;
+        case service::RequestKind::kCancel: cancelServiceRequest(request.tag); break;
+    }
+}
+
+void drainServiceRequests() {
+    service::Request request{};
+    while (xQueueReceive(app::serviceRequestQueue, &request, 0) == pdTRUE) {
+        startServiceRequest(request);
+    }
+}
+
+void sendEepromResult(senm3dx::EepromReader::Failure failure) {
+    serviceResult.kind = service::ResultKind::kEeprom;
+    serviceResult.tag = eepromTag;
+    serviceResult.eepromFailure = failure;
+    serviceResult.address = eepromReader.address();
+    serviceResult.length = static_cast<uint16_t>(eepromReader.length());
+    memcpy(serviceResult.bytes, eepromReader.bytes(), eepromReader.length());
+    sendServiceResult();
+}
+
+// `isEepromFree`: no other EEPROM frame this cycle (identification, DBG:RAW), so this cycle
+// has at most one EEPROM read. Without an operational sensor the read ends at once.
+void advanceEepromReader(uint8_t status, bool isEepromFree) {
+    const bool isOperational = sensorLink.isOperational();
+    if (!eepromReader.isRunning() || (isOperational && !isEepromFree)) {
+        return;
+    }
+    using Step = senm3dx::EepromReader::Step;
+    const Step step = eepromReader.runCycle(sensor, status, isOperational);
+    if (step == Step::kDone) {
+        sendEepromResult(senm3dx::EepromReader::Failure::kNone);
+    } else if (step == Step::kFailed) {
+        sendEepromResult(eepromReader.failure());
+    }
+}
+
+void advanceMeasurement(const senm3dx::RawSample& raw, const senm3dx::ChannelState& sampleState, bool isValid) {
+    if (!measureAccumulator.isRunning()) {
+        return;
+    }
+    const conversion::MeasureEnd end = measureAccumulator.add(raw, sampleState, sensorLink.isOperational(), isValid);
+    if (end == conversion::MeasureEnd::kRunning) {
+        return;
+    }
+    serviceResult.kind = service::ResultKind::kMeasure;
+    serviceResult.tag = measurementTag;
+    serviceResult.measure = measureAccumulator.takeResult(coefficients);
+    sendServiceResult();
 }
 
 void pollPlcCommand() {
@@ -234,6 +356,7 @@ void publishSnapshot(const senm3dx::RawSample& raw, const senm3dx::ChannelState&
     snapshot.state = sampleState;
     snapshot.linkState = sensorLink.state();
     snapshot.ecatStatus = ecatStatus;
+    snapshot.deviceFlags = inputImage[ecat_pdo::kOffDeviceFlags];
     snapshot.isEcatPresent = app::isEcatPresent;
     snapshot.envelope = envelopes.last();
     xQueueOverwrite(app::snapshotQueue, &snapshot);
@@ -267,57 +390,11 @@ void dumpRawFrames() {
     sensor.readEepromFrame(senm3dx::SensorLink::kChipIdAddress, eeprom, sizeof(eeprom));
     logRawFrame(debug::RawFrame::kEeprom, eeprom, sizeof(eeprom));
 }
-
-// Sensor EEPROM dump (serial 'e'): one byte per cycle, 8 bytes per debug record.
-senm3dx::EepromDump eepromDump;
-
-void failEepromDump(debug::EepromDumpFailure failure) {
-    eepromDump.abort();
-    log(debug::Event::kEepromDump, debug::kEepromDumpFailed, static_cast<int32_t>(eepromDump.count()),
-        static_cast<int32_t>(failure));
-}
-
-debug::EepromDumpFailure dumpFailureOf(senm3dx::EepromDump::Failure failure) {
-    return failure == senm3dx::EepromDump::Failure::kBusyTimeout ? debug::EepromDumpFailure::kBusyTimeout
-                                                                 : debug::EepromDumpFailure::kNoAck;
-}
-
-// `isEepromFree`: no other EEPROM frame this cycle (identification, raw dump), so this cycle
-// has at most one EEPROM read.
-void advanceEepromDump(uint8_t status, bool isEepromFree) {
-    if (app::requestEepromDump.exchange(false)) {
-        eepromDump.start();
-    }
-    if (!eepromDump.isRunning()) {
-        return;
-    }
-    if (!sensorLink.isOperational()) {
-        failEepromDump(debug::EepromDumpFailure::kNotOperational);
-        return;
-    }
-    if (!isEepromFree) {
-        return;
-    }
-    using Step = senm3dx::EepromDump::Step;
-    const Step step = eepromDump.runCycle(sensor, status);
-    if (step == Step::kFailed) {
-        failEepromDump(dumpFailureOf(eepromDump.failure()));
-        return;
-    }
-    const bool isRowComplete = (step == Step::kRead || step == Step::kDone) &&
-                               eepromDump.count() % debug::kRawBytesPerRecord == 0;
-    if (isRowComplete) {
-        const size_t index = eepromDump.count() - debug::kRawBytesPerRecord;
-        const uint8_t* row = &eepromDump.bytes()[index];
-        log(debug::Event::kEepromDump, static_cast<int32_t>(index), debug::packBytes(row, 4),
-            debug::packBytes(row + 4, 4));
-    }
-}
 #endif
 
 void runCycle() {
-#ifdef SENM3DX_DEBUG
     bool isEepromFree = sensorLink.isOperational();  // identifying reads the EEPROM itself
+#ifdef SENM3DX_DEBUG
     if (app::requestRawDump.exchange(false)) {
         dumpRawFrames();
         isEepromFree = false;
@@ -336,11 +413,10 @@ void runCycle() {
         onBecameOperational();
     }
     trackLinkState();
-#ifdef SENM3DX_DEBUG
-    advanceEepromDump(link.sample.status, isEepromFree);
-#endif
+    drainServiceRequests();
+    advanceEepromReader(link.sample.status, isEepromFree);
 
-    drainPanelCommands();
+    drainCommandQueue();
     const bool isOperational = sensorLink.isOperational();
     const arbiter::CycleResult result = commandArbiter.runCycle(isOperational, link.sample.status);
 
@@ -350,6 +426,7 @@ void runCycle() {
     const conversion::Measurement measurement =
         conversion::convert(coefficients, link.sample, result.sampleState, isValid);
     envelopes.add(measurement, isValid);
+    advanceMeasurement(link.sample, result.sampleState, isValid);
 #ifdef SENM3DX_DEBUG
     traceSample(isValid, !result.isSampleValid);
 #endif
@@ -363,17 +440,18 @@ void runCycle() {
     publishSnapshot(link.sample, result.sampleState, measurement, isValid);
 }
 
-void recordTiming(uint32_t pendingTicks, uint32_t cycleUs) {
-    const uint32_t missedTicks = pendingTicks > 1 ? pendingTicks - 1 : 0;
-    const bool isOverrun = missedTicks > 0 || cycleUs > kPeriodUs;
+// `isOperational`: sensor link state at the start of the cycle (overrun phase).
+void recordTiming(uint32_t pendingTicks, uint32_t cycleUs, bool isOperational) {
     snapshot.lastCycleUs = cycleUs;
     if (cycleUs > snapshot.maxCycleUs) {
         snapshot.maxCycleUs = cycleUs;
     }
-    if (isOverrun) {
-        snapshot.overruns += missedTicks > 0 ? missedTicks : 1;
-        log(debug::Event::kOverrun, static_cast<int32_t>(snapshot.overruns), static_cast<int32_t>(cycleUs));
+    if (overrunCounter.record(pendingTicks, cycleUs, isOperational) == 0) {
+        return;
     }
+    snapshot.overruns = overrunCounter.counts();
+    log(debug::Event::kOverrun, static_cast<int32_t>(snapshot.overruns.operational), static_cast<int32_t>(cycleUs),
+        static_cast<int32_t>(snapshot.overruns.startup));
 }
 
 void subscribeWatchdog() {
@@ -401,9 +479,10 @@ void taskMain(void*) {
     for (;;) {
         const uint32_t pendingTicks = ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         const int64_t startUs = esp_timer_get_time();
+        const bool isOperationalAtStart = sensorLink.isOperational();
         runCycle();
         const uint32_t cycleUs = static_cast<uint32_t>(esp_timer_get_time() - startUs);
-        recordTiming(pendingTicks, cycleUs);
+        recordTiming(pendingTicks, cycleUs, isOperationalAtStart);
 #ifdef SENM3DX_DEBUG
         if (cycleTimings != nullptr) {
             cycleTimings->cycle.add(cycleUs);  // published with the next snapshot

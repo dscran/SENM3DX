@@ -62,40 +62,58 @@ pio run -e esp32 -t compiledb
 conda activate senm3dx-dev
 pio run -e esp32                    # build the firmware
 pio run -e esp32 -t upload          # build and flash over USB
-pio device monitor                  # serial console, 115200 baud
+pio device monitor                  # serial port, 115200 baud
 pio test -e native                  # host unit tests of the pure modules
 ```
 
-The firmware version (`git describe --always --dirty`) is printed at startup and shown on the
-INFO page.
+The firmware version (`git describe --always --dirty`) is shown on the INFO page and in the
+startup banner (`# SENM3Dx controller <version>, reset reason: <reason>`).
 
-The startup banner also shows the reset reason.
+## Serial protocol
 
-The debug build (`esp32_debug`) adds verification counters and serial console commands (one
-character each, no Enter needed). Every debounced button press is logged.
+The USB serial port speaks a line-based request/response protocol (one request, one
+response; `OK ...` or `ERR <code>` ends every response; unsolicited lines start with `#`).
+Full description with examples: [`docs/serial-protocol.md`](docs/serial-protocol.md).
+Hosts must open the port with DTR/RTS deasserted, or the ESP32 resets.
+
+| Command | Action |
+|---|---|
+| `*IDN?` | model, firmware version, chip ID |
+| `HELP?` | command list of the running build |
+| `STAT?` | link state, gains, channels, calibration, EtherCAT state, counters |
+| `MEAS? <n>` | mean and standard deviation of the next n samples (1-10000), raw and mT/degC |
+| `GAIN <X\|Y\|Z> <code>` | gain code 0-3 (same authority as panel and PLC) |
+| `CHEN <mask>` | channel enable, bit0 X, bit1 Y, bit2 Z |
+| `EEPROM? <addr> <len>` | read sensor EEPROM (0x100-0x1FF), read-only |
+| `CAL?` | calibration block bytes and status |
+| `ABORT` | end the running request |
+
+In `pio device monitor`, type a command and press Enter.
+
+### Debug build
+
+The debug build (`esp32_debug`) adds verification counters and `DBG:` commands; the release
+build (`esp32`) contains none of them and answers `ERR unknown_command`. Every debounced
+button press is logged as a `#` line.
 
 ```sh
 pio run -e esp32_debug -t upload && pio device monitor
 ```
 
-| Key | Action |
+| Command | Action |
 |---|---|
-| `?` | list the commands |
-| `i` | info: firmware version, reset reason, sensor state, chip ID, calibration status and date, ASIC STATUS bits |
-| `s` | statistics: burst / EEPROM read / `MainTask()` / cycle times (n, min/mean/max in us, identifying and operational), max cycle time over all states, overruns, SPI write frames, invalid samples per gain change, boot to EtherCAT OP, dropped commands, stack |
-| `a` | `CHECK A1` (1 kHz rate) and `CHECK A3` (display at 10 Hz): 10 s window, pages cycle every second |
-| `l` | `CHECK A7`: sensor loss after 10 implausible samples and re-identification before valid data |
-| `q` | `CHECK A5`: floods the panel command queue, prints the drop counter before and after |
-| `w` | `CHECK B6`: no SPI write frames since boot |
-| `t` | toggle tightened thresholds, to see the checks FAIL |
-| `f` | implausible sensor frames on/off |
-| `h` | hang the acquisition task (watchdog reset) |
-| `r` | one raw burst frame and one raw 64-byte EEPROM read frame in hex |
-| `b` | raw button pin levels for 3 s |
-| `e` | sensor EEPROM dump: all 256 bytes (0x100-0x1FF, one read per cycle, read-only) as a hex table, with the byte sum mod 256 (0 = ASIC checksum ok), the key at 0x1FE and the checksum byte that would make the sum 0 |
+| `DBG:INFO` | firmware version, reset reason, sensor state, chip ID, calibration status and date, ASIC STATUS bits, EtherCAT |
+| `DBG:STATS` | burst / EEPROM read / `MainTask()` / cycle times (n, min/mean/max in us, identifying and operational), max cycle time, overruns, SPI write frames, invalid samples per gain change, boot to EtherCAT OP, dropped commands and log lines, stack |
+| `DBG:CHECK <id> [TIGHT]` | one verification check, `id` = B3, B6, A1 (also reports A3), A4, A5, A7; `TIGHT` uses deliberately wrong thresholds so the check fails |
+| `DBG:SUITE [TIGHT]` | all automatable checks in order B6, B3, A4, A1/A3, A5, A7, ends with `OK pass=<n> fail=<n>` |
+| `DBG:FAULT FRAMES ON\|OFF` | implausible sensor frames on/off |
+| `DBG:FAULT HANG` | hang the acquisition task (watchdog reset) |
+| `DBG:RAW` | one raw burst frame and one raw 64-byte EEPROM read frame in hex |
+| `DBG:BUTTONS` | raw button pin levels for 3 s |
+| `DBG:EEPROM` | all 256 sensor EEPROM bytes (read-only) as a hex table, with the byte sum mod 256 (0 = ASIC checksum ok), the key at 0x1FE and the checksum byte that would make the sum 0 |
 
-Checks print one line `CHECK <id> PASS|FAIL key=value ...`; the criteria are in
-`docs/verification.md`. The release build (`esp32`) contains none of this.
+Checks print one data line `CHECK <id> PASS|FAIL key=value ...`; the criteria are in
+`docs/verification.md`.
 
 Calibration block test vectors (`test/vectors/calblock/`) are regenerated with
 `python3 test/vectors/calblock/generate.py`.

@@ -115,15 +115,19 @@ The INFO page SHALL show the sensor chip ID, calibration status and calibration 
 - **THEN** the INFO page shows the calibration as valid with date 2026-11-12
 
 ### Requirement: Timing diagnostics on INFO page
-The INFO page SHALL show the number of acquisition cycle overruns since power-up, the maximum acquisition cycle execution time in microseconds, and the number of dropped panel commands since power-up.
+The INFO page SHALL show the number of acquisition cycle overruns since power-up, counted separately for cycles that start while the sensor is operational and for all other cycles (startup, probe and identification, when samples are not valid anyway), the maximum acquisition cycle execution time in microseconds, and the number of dropped panel commands since power-up. Only overruns while the sensor is operational count as a fault.
 
 #### Scenario: Overrun occurs
-- **WHEN** one acquisition cycle takes longer than 1 ms
-- **THEN** the overrun count shown on the INFO page increases by at least one and the maximum cycle time shown exceeds 1000 us
+- **WHEN** one acquisition cycle takes longer than 1 ms while the sensor is operational
+- **THEN** the operational overrun count shown on the INFO page increases by at least one and the maximum cycle time shown exceeds 1000 us
+
+#### Scenario: Overrun before the sensor is operational
+- **WHEN** an acquisition cycle that probes or identifies the sensor takes longer than 1 ms
+- **THEN** the overrun is counted in the separate count for non-operational cycles, and the operational overrun count does not change
 
 #### Scenario: Normal operation
 - **WHEN** the controller runs normally after power-up and no panel command is dropped
-- **THEN** the INFO page shows at most 1 overrun, from the first acquisition cycle after power-up, and 0 dropped commands
+- **THEN** the INFO page shows 0 operational overruns and 0 dropped commands
 
 ### Requirement: Invalid and absent data
 While data is not valid, field values SHALL be shown as dashes. While the sensor is not operational, all pages except INFO SHALL show that no sensor is available, and the axis and gain buttons SHALL have no effect.

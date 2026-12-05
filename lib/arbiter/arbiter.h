@@ -1,7 +1,7 @@
 // Command arbitration and gain switching (specs: ethercat-interface "last writer wins",
 // sensor-interface gain/busy/mirroring, front-panel; design D2).
 //
-// Panel and PLC commands share one FIFO and run strictly one after another, so a later
+// Panel, PLC and serial commands share one FIFO and run strictly one after another, so a later
 // command always sees the state the earlier one left. Panel commands are relative and are
 // resolved only when they start. Everything here runs in the acquisition task, advanced
 // once per cycle.
@@ -15,13 +15,13 @@
 
 namespace arbiter {
 
-enum class Source : uint8_t { kPanel, kPlc };
+enum class Source : uint8_t { kPanel, kPlc, kSerial };
 enum class Kind : uint8_t { kSet, kCycleGain };
 
 struct Command {
     Source source;
     Kind kind;
-    uint8_t tag;          // PLC: CmdCounter of this command; panel: unused
+    uint8_t tag;          // PLC: CmdCounter; serial: request id; panel: unused
     uint8_t axis;         // kCycleGain
     uint8_t gainSelect;   // kSet: logical axis bits whose gain to apply
     uint8_t gain[senm3dx::kNumAxes];
@@ -32,12 +32,22 @@ struct Command {
 Command panelCycleGain(uint8_t axis);
 Command plcSet(uint8_t tag, uint8_t gainSelect, const uint8_t (&gain)[senm3dx::kNumAxes],
                uint8_t enableSelect, uint8_t enableMask);
+Command serialGain(uint8_t tag, uint8_t axis, uint8_t gainCode);  // GAIN <axis> <code>
+Command serialChannelEnable(uint8_t tag, uint8_t enableMask);     // CHEN <mask>
+
+enum class Failure : uint8_t {
+    kNone,
+    kInvalid,         // rejected as a whole: a selected gain code > 3
+    kNotOperational,  // rejected, or aborted because the sensor was lost
+    kFailed,          // busy timeout or read-back mismatch; state() holds the read-back
+};
 
 struct Outcome {
     bool isDone;     // a command finished (or was rejected) this cycle
     Source source;
     uint8_t tag;
-    bool isError;
+    bool isError;    // failure != kNone
+    Failure failure;
 };
 
 struct CycleResult {
@@ -76,6 +86,12 @@ public:
     // `status` is the STATUS byte of this cycle's burst, read before this call.
     CycleResult runCycle(bool isSensorOperational, uint8_t status);
 
+#ifdef SENM3DX_DEBUG
+    // setGain/setChannelEnable calls made for commands, one SPI write frame each. Every
+    // write frame the driver counts beyond this was not asked for by a command (check B6).
+    uint32_t commandWrites() const { return commandWrites_; }
+#endif
+
 private:
     enum class Phase : uint8_t { kIdle, kWaitBusyClear, kWaitSwitchDone };
 
@@ -91,7 +107,7 @@ private:
     Outcome advance(uint8_t status, bool& isSampleValid);
     Outcome writeNextGain();
     Outcome continueAfterGainStep();
-    Outcome finish(bool isError);
+    Outcome finish(Failure failure);
     void refreshIfDue();
 
     senm3dx::Driver& driver_;
@@ -114,6 +130,9 @@ private:
     bool busySeen_ = false;
 
     uint32_t refreshCountdown_ = kRefreshIntervalCycles;
+#ifdef SENM3DX_DEBUG
+    uint32_t commandWrites_ = 0;
+#endif
 };
 
 }  // namespace arbiter

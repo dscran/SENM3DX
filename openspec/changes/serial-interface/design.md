@@ -103,7 +103,7 @@ Thresholds stay in one table in the debug module, documented in `docs/verificati
 | A3 render rate | 9.5-10.5 Hz | unchanged |
 | A5 drops after flood | > before | unchanged |
 | A7 implausible samples until lost | 10 | 9 |
-| B6 write frames | 0 | unchanged |
+| B6 write frames | = writes asked for by gain/channel commands (0 without commands) | unchanged |
 
 `DBG:SUITE` is a sequence over the same check state machines: IDN/INFO lines, B6, B3, A4, A1/A3 (10 s), A5, A7 (fault injection, PLC sees DataValid 0 for ~0.6 s), STATS, `OK pass= fail=`. B3 and A4 come before A7 so that loss and re-identification cannot disturb the timing figures; A7 runs last because it disturbs the PLC data. `ABORT` (and an abort on error) switches fault injection off and restores the panel page.
 

@@ -8,6 +8,7 @@
 #include "conversion.h"
 #include "debug_stats.h"
 #include "envelope.h"
+#include "overruns.h"
 #include "sensor_link.h"
 #include "sensor_types.h"
 
@@ -25,10 +26,11 @@ struct Snapshot {
     uint16_t calDateDays;
     bool isAsicEepromInvalid;
     uint8_t ecatStatus;        // EasyCAT MainTask() result: ESM state, bit 7 watchdog
+    uint8_t deviceFlags;       // DeviceFlags of the input image sent with this sample
     bool isEcatPresent;        // EasyCAT board initialised
     conversion::Envelope envelope;
     uint32_t panelErrors;      // panel commands that failed
-    uint32_t overruns;
+    timing::Overruns overruns;  // per phase: sensor operational / startup
     uint32_t maxCycleUs;
     uint32_t lastCycleUs;
     uint32_t acqStackFreeBytes;

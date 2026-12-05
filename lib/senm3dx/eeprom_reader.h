@@ -1,11 +1,11 @@
-// Debug build: read-only dump of all 256 sensor EEPROM bytes (serial 'e', task 9.8).
+// Read-only access to a range of the sensor EEPROM, spread over acquisition cycles
+// (serial `EEPROM?`, `CAL?`, `DBG:EEPROM`; design S4, generalised from v1 task 9.8).
 //
 // Advanced once per acquisition cycle with that cycle's STATUS byte: at most one
 // single-byte EEPROM read per cycle, none while the sensor reports busy (datasheet: no
-// EEPROM access while busy). Uses Driver::readEeprom() only, so it cannot write.
+// EEPROM access while busy), and only while the sensor is operational. Uses
+// Driver::readEeprom() only, so it cannot write.
 #pragma once
-
-#ifdef SENM3DX_DEBUG
 
 #include <stddef.h>
 #include <stdint.h>
@@ -26,7 +26,7 @@ uint8_t byteSum(const uint8_t* bytes, size_t count);
 // Checksum byte that makes all 256 bytes sum to 0 mod 256 (-sum & 0xFF, never 256).
 uint8_t expectedChecksum(const uint8_t (&eeprom)[kEepromSize]);
 
-class EepromDump {
+class EepromReader {
 public:
     static constexpr uint32_t kBusyTimeoutCycles = 50;  // consecutive busy cycles
 
@@ -38,15 +38,18 @@ public:
         kFailed,       // see failure()
     };
 
-    enum class Failure : uint8_t { kNone, kNoAck, kBusyTimeout };
+    enum class Failure : uint8_t { kNone, kNoAck, kBusyTimeout, kNotOperational };
 
-    void start();
+    // False (and nothing started) unless 0x100 <= address and address + length <= 0x200.
+    bool start(uint16_t address, size_t length);
     void abort() { isRunning_ = false; }
     bool isRunning() const { return isRunning_; }
 
-    Step runCycle(Driver& driver, uint8_t status);
+    Step runCycle(Driver& driver, uint8_t status, bool isOperational);
 
-    const uint8_t (&bytes() const)[kEepromSize] { return bytes_; }
+    uint16_t address() const { return address_; }
+    size_t length() const { return length_; }
+    const uint8_t* bytes() const { return bytes_; }
     size_t count() const { return count_; }  // bytes read so far; on kFailed: failing index
     Failure failure() const { return failure_; }
 
@@ -54,6 +57,8 @@ private:
     Step fail(Failure failure);
 
     uint8_t bytes_[kEepromSize] = {};
+    uint16_t address_ = kEepromFirstAddress;
+    size_t length_ = 0;
     size_t count_ = 0;
     uint32_t busyCycles_ = 0;
     bool isRunning_ = false;
@@ -61,5 +66,3 @@ private:
 };
 
 }  // namespace senm3dx
-
-#endif  // SENM3DX_DEBUG

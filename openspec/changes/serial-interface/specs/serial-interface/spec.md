@@ -72,7 +72,7 @@ The controller SHALL process one request at a time. A request received while ano
 - **THEN** the listed commands contain no `DBG:` command
 
 ### Requirement: Status
-`STAT?` SHALL answer with the sensor link state, gain code per axis, channel-enable mask, calibration status and date, ASIC EEPROM status, sensor STATUS register, EtherCAT state, DeviceFlags, sample counter, overrun count, dropped panel commands and dropped log lines, all as reported at the time of the request.
+`STAT?` SHALL answer with the sensor link state, gain code per axis, channel-enable mask, calibration status and date, ASIC EEPROM status, sensor STATUS register, EtherCAT state, DeviceFlags, sample counter, overrun counts (sensor operational, and other states), dropped panel commands and dropped log lines, all as reported at the time of the request.
 
 #### Scenario: Status after a PLC gain change
 - **WHEN** the PLC has set GainY to 2 and the host sends `STAT?`

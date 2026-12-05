@@ -13,7 +13,7 @@ bool isBusy(uint8_t status) {
 }
 
 Outcome notDone() {
-    return {false, Source::kPanel, 0, false};
+    return {false, Source::kPanel, 0, false, Failure::kNone};
 }
 
 bool selectsInvalidGain(const Command& command) {
@@ -51,6 +51,23 @@ Command plcSet(uint8_t tag, uint8_t gainSelect, const uint8_t (&gain)[kNumAxes],
     return command;
 }
 
+Command serialGain(uint8_t tag, uint8_t axis, uint8_t gainCode) {
+    uint8_t gain[kNumAxes] = {};
+    if (axis < kNumAxes) {
+        gain[axis] = gainCode;
+    }
+    Command command = plcSet(tag, axis < kNumAxes ? senm3dx::axisBit(axis) : 0, gain, 0, 0);
+    command.source = Source::kSerial;
+    return command;
+}
+
+Command serialChannelEnable(uint8_t tag, uint8_t enableMask) {
+    const uint8_t noGain[kNumAxes] = {};
+    Command command = plcSet(tag, 0, noGain, senm3dx::kAllAxesMask, enableMask);
+    command.source = Source::kSerial;
+    return command;
+}
+
 ChannelState nextInGainCycle(const ChannelState& state, uint8_t axis) {
     ChannelState next = state;
     const uint8_t bit = senm3dx::axisBit(axis);
@@ -83,7 +100,7 @@ CycleResult Arbiter::runCycle(bool isSensorOperational, uint8_t status) {
     CycleResult result{true, state_, notDone()};
     if (phase_ != Phase::kIdle && !isSensorOperational) {
         phase_ = Phase::kIdle;
-        result.outcome = finish(true);  // sensor lost while the command was running
+        result.outcome = finish(Failure::kNotOperational);  // sensor lost while running
         return result;
     }
     if (phase_ == Phase::kIdle) {
@@ -114,10 +131,10 @@ Outcome Arbiter::startNext(bool isSensorOperational) {
     }
     hasError_ = false;
     if (!isSensorOperational) {
-        return finish(true);
+        return finish(Failure::kNotOperational);
     }
     if (!plan(current_)) {
-        return finish(true);
+        return finish(Failure::kInvalid);
     }
     return continueAfterGainStep();
 }
@@ -168,10 +185,13 @@ Outcome Arbiter::continueAfterGainStep() {
     }
     if (hasEnableStep_) {
         state_.enableMask = driver_.setChannelEnable(targetEnableMask_);
+#ifdef SENM3DX_DEBUG
+        ++commandWrites_;
+#endif
         hasError_ = hasError_ || state_.enableMask != targetEnableMask_;
     }
     phase_ = Phase::kIdle;
-    return finish(hasError_);
+    return finish(hasError_ ? Failure::kFailed : Failure::kNone);
 }
 
 Outcome Arbiter::advance(uint8_t status, bool& isSampleValid) {
@@ -182,7 +202,7 @@ Outcome Arbiter::advance(uint8_t status, bool& isSampleValid) {
         }
         if (phaseCycles_ > kBusyTimeoutCycles) {
             phase_ = Phase::kIdle;
-            return finish(true);  // busy stuck: nothing written
+            return finish(Failure::kFailed);  // busy stuck: nothing written
         }
         return notDone();
     }
@@ -197,7 +217,7 @@ Outcome Arbiter::advance(uint8_t status, bool& isSampleValid) {
     isSampleValid = false;
     if (phaseCycles_ > kBusyTimeoutCycles) {
         phase_ = Phase::kIdle;
-        return finish(true);
+        return finish(Failure::kFailed);
     }
     return notDone();
 }
@@ -205,6 +225,9 @@ Outcome Arbiter::advance(uint8_t status, bool& isSampleValid) {
 Outcome Arbiter::writeNextGain() {
     const GainStep step = gainSteps_[nextGainStep_];
     state_.gain[step.axis] = driver_.setGain(step.axis, step.code);
+#ifdef SENM3DX_DEBUG
+    ++commandWrites_;
+#endif
     hasError_ = hasError_ || state_.gain[step.axis] != step.code;
     phase_ = Phase::kWaitSwitchDone;
     phaseCycles_ = 0;
@@ -212,9 +235,9 @@ Outcome Arbiter::writeNextGain() {
     return notDone();
 }
 
-Outcome Arbiter::finish(bool isError) {
+Outcome Arbiter::finish(Failure failure) {
     refreshCountdown_ = kRefreshIntervalCycles;
-    return {true, current_.source, current_.tag, isError};
+    return {true, current_.source, current_.tag, failure != Failure::kNone, failure};
 }
 
 void Arbiter::refreshIfDue() {

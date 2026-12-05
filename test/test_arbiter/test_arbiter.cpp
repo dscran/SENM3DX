@@ -332,6 +332,77 @@ void test_enable_cycle_reports_axis_still_off() {
     TEST_FAIL_MESSAGE("command not done");
 }
 
+// --- serial source (serial-interface 2.4) ---
+
+void test_serial_after_plc_last_writer_wins() {
+    arb->submit(plcGain(1, kAxisZ, 2));
+    arb->submit(serialGain(42, kAxisZ, 1));
+    const Trace trace = run(40);
+    TEST_ASSERT_EQUAL(2, trace.outcomes.size());
+    TEST_ASSERT_TRUE(trace.outcomes[1].source == Source::kSerial);
+    TEST_ASSERT_EQUAL(42, trace.outcomes[1].tag);
+    TEST_ASSERT_TRUE(trace.outcomes[1].failure == Failure::kNone);
+    TEST_ASSERT_EQUAL(1, arb->state().gain[kAxisZ]);
+    TEST_ASSERT_EQUAL(1, driver.readChannelState().gain[kAxisZ]);
+}
+
+void test_serial_channel_enable() {
+    arb->submit(serialChannelEnable(7, 0x05));
+    const Trace trace = run(3);
+    TEST_ASSERT_EQUAL(1, trace.outcomes.size());
+    TEST_ASSERT_TRUE(trace.outcomes[0].failure == Failure::kNone);
+    TEST_ASSERT_EQUAL_HEX8(0x05, arb->state().enableMask);
+    TEST_ASSERT_EQUAL_HEX8(0x08, chip.reg[0x09] & 0x08);  // temperature stays on
+}
+
+void test_serial_invalid_gain_code_rejected() {
+    arb->submit(serialGain(3, kAxisX, 5));
+    const Trace trace = run(3);
+    TEST_ASSERT_EQUAL(1, trace.outcomes.size());
+    TEST_ASSERT_TRUE(trace.outcomes[0].isError);
+    TEST_ASSERT_TRUE(trace.outcomes[0].failure == Failure::kInvalid);
+    TEST_ASSERT_EQUAL(0, chip.writes.size());
+}
+
+void test_serial_rejected_when_not_operational() {
+    arb->submit(serialChannelEnable(4, 0x07));
+    const CycleResult result = cycle(false);
+    TEST_ASSERT_TRUE(result.outcome.isDone);
+    TEST_ASSERT_TRUE(result.outcome.source == Source::kSerial);
+    TEST_ASSERT_TRUE(result.outcome.failure == Failure::kNotOperational);
+    TEST_ASSERT_EQUAL(0, chip.writes.size());
+}
+
+void test_serial_read_back_mismatch_is_failed_with_read_back() {
+    chip.ignoreWrites = true;
+    arb->submit(serialGain(9, kAxisY, 3));
+    const Trace trace = run(10);
+    TEST_ASSERT_EQUAL(1, trace.outcomes.size());
+    TEST_ASSERT_TRUE(trace.outcomes[0].failure == Failure::kFailed);
+    TEST_ASSERT_EQUAL(0, arb->state().gain[kAxisY]);
+}
+
+void test_busy_stuck_failure_reason() {
+    chip.setBusy(true);
+    arb->submit(serialGain(2, kAxisX, 1));
+    const Trace trace = run(60);
+    TEST_ASSERT_EQUAL(1, trace.outcomes.size());
+    TEST_ASSERT_TRUE(trace.outcomes[0].failure == Failure::kFailed);
+}
+
+// B6 relies on this: one counted command write per write frame the chip sees.
+void test_command_writes_match_chip_writes() {
+    arb->submit(plcGain(1, kAxisX, 3));
+    arb->submit(serialGain(2, kAxisY, 1));
+    arb->submit(serialChannelEnable(3, 0x05));
+    arb->submit(panelCycleGain(kAxisZ));
+    uint8_t invalid[3] = {7, 0, 0};
+    arb->submit(plcSet(4, 0x01, invalid, 0, 0));  // rejected: no write
+    run(80);
+    TEST_ASSERT_EQUAL(4, chip.writes.size());
+    TEST_ASSERT_EQUAL(chip.writes.size(), arb->commandWrites());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_gain_cycle_sequence);
@@ -358,5 +429,12 @@ int main() {
     RUN_TEST(test_no_refresh_while_command_runs);
     RUN_TEST(test_write_cycle_reports_state_before_write);
     RUN_TEST(test_enable_cycle_reports_axis_still_off);
+    RUN_TEST(test_serial_after_plc_last_writer_wins);
+    RUN_TEST(test_serial_channel_enable);
+    RUN_TEST(test_serial_invalid_gain_code_rejected);
+    RUN_TEST(test_serial_rejected_when_not_operational);
+    RUN_TEST(test_serial_read_back_mismatch_is_failed_with_read_back);
+    RUN_TEST(test_busy_stuck_failure_reason);
+    RUN_TEST(test_command_writes_match_chip_writes);
     return UNITY_END();
 }

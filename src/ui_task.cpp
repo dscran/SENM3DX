@@ -10,11 +10,11 @@
 #include "app.h"
 #include "arbiter.h"
 #include "button.h"
-#include "debug_console.h"
 #include "format.h"
 #include "fw_version.h"
 #include "panel.h"
 #include "plot.h"
+#include "serial_port.h"
 #include "snapshot.h"
 
 namespace ui_task {
@@ -30,7 +30,6 @@ constexpr uint32_t kPollPeriodMs = 10;
 constexpr uint32_t kPollsPerRender = 10;  // 10 Hz
 constexpr uint32_t kRateWindowMs = 1000;
 constexpr uint32_t kPanelErrorShowMs = 3000;
-constexpr int kMaxDebugLinesPerPoll = 4;
 
 constexpr uint32_t kTaskStackBytes = 8192;
 constexpr UBaseType_t kTaskPriority = 2;
@@ -62,10 +61,8 @@ uint32_t measuredRateHz = 0;
 uint32_t lastPanelErrors = 0;
 uint32_t panelErrorUntilMs = 0;
 
-#ifdef SENM3DX_DEBUG
-debug_console::RenderStats renderStats{};
-debug_console::UiAccess consoleAccess{panel, droppedCommands, renderStats};
-#endif
+RenderStats renderStats{};
+UiAccess uiAccess{panel, droppedCommands, renderStats};
 
 bool isSensorOperational() {
     return snapshot.linkState == senm3dx::LinkState::kOperational;
@@ -85,7 +82,7 @@ void postCycleGain() {
 // Debug builds log every debounced press, so presses nobody made show up on the console.
 void reportPress(const char* button) {
 #ifdef SENM3DX_DEBUG
-    Serial.printf("button press: %s\n", button);
+    serial_port::log("button press: %s", button);
 #else
     (void)button;
 #endif
@@ -221,8 +218,8 @@ void renderInfo() {
     printLinef(3, "ECAT %s", ecatLabel());
     printLinef(4, "Rate %lu Hz", static_cast<unsigned long>(measuredRateHz));
     printLinef(5, "FW %s", FW_VERSION);
-    printLinef(6, "Ovr %lu max %luus", static_cast<unsigned long>(snapshot.overruns),
-               static_cast<unsigned long>(snapshot.maxCycleUs));
+    printLinef(6, "Ovr %lu+%lu max %luus", static_cast<unsigned long>(snapshot.overruns.operational),
+               static_cast<unsigned long>(snapshot.overruns.startup), static_cast<unsigned long>(snapshot.maxCycleUs));
     printLinef(7, "Drop %lu stk %lu/%lu", static_cast<unsigned long>(droppedCommands),
                static_cast<unsigned long>(snapshot.acqStackFreeBytes),
                static_cast<unsigned long>(uxTaskGetStackHighWaterMark(nullptr)));
@@ -266,7 +263,6 @@ void renderFrame() {
 }
 
 void render() {
-#ifdef SENM3DX_DEBUG
     const int64_t startUs = esp_timer_get_time();
     renderFrame();
     const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - startUs);
@@ -274,67 +270,10 @@ void render() {
     if (us > renderStats.maxUs) {
         renderStats.maxUs = us;
     }
-#else
-    renderFrame();
-#endif
-}
-
-const char* rawFrameLabel(debug::RawFrame kind) {
-    switch (kind) {
-        case debug::RawFrame::kBurst: return "burst 0x3F";
-        case debug::RawFrame::kEeprom: return "EEPROM 0x1F8";
-        case debug::RawFrame::kEepromSkippedBusy: return "EEPROM skipped: sensor busy";
-    }
-    return "?";
-}
-
-// One record = up to 8 frame bytes: "[n] raw burst 0x3F [0..7]: 00 00 00 20 ..."
-void printRawFrame(const debug::Record& record) {
-    const debug::RawFrame kind = debug::frameKind(record.a);
-    const size_t length = debug::frameLength(record.a);
-    const size_t offset = debug::frameOffset(record.a);
-    Serial.printf("[%lu] raw %s", static_cast<unsigned long>(record.sampleCounter), rawFrameLabel(kind));
-    if (length > 0) {
-        Serial.printf(" [%2u..]:", static_cast<unsigned>(offset));
-    }
-    for (size_t i = 0; i < debug::kRawBytesPerRecord && offset + i < length; ++i) {
-        const int32_t packed = i < 4 ? record.b : record.c;
-        Serial.printf(" %02X", debug::unpackByte(packed, i % 4));
-    }
-    Serial.println();
-}
-
-void printDebugRecord(const debug::Record& record) {
-    const unsigned long sample = static_cast<unsigned long>(record.sampleCounter);
-    switch (record.event) {
-        case debug::Event::kRawFrame:
-            printRawFrame(record);
-            return;
-#ifdef SENM3DX_DEBUG
-        case debug::Event::kEepromDump:
-            debug_console::onEepromDumpRecord(record);
-            return;
-#endif
-        case debug::Event::kLinkState:
-            Serial.printf("[%lu] sensor %s (last failure: %s)\n", sample,
-                          ui::linkStateLabel(static_cast<senm3dx::LinkState>(record.a)),
-                          ui::linkFailureLabel(static_cast<senm3dx::LinkFailure>(record.b)));
-            return;
-        default:
-            break;
-    }
-    Serial.printf("[%lu] event %u: %ld %ld %ld\n", sample, static_cast<unsigned>(record.event),
-                  static_cast<long>(record.a), static_cast<long>(record.b), static_cast<long>(record.c));
-}
-
-void drainDebugRing() {
-    debug::Record record{};
-    for (int i = 0; i < kMaxDebugLinesPerPoll && app::debugRing.pop(record); ++i) {
-        printDebugRecord(record);
-    }
 }
 
 void taskMain(void*) {
+    serial_port::begin(isDisplayPresent, app::isEcatPresent);  // UART interrupt on core 0
     TickType_t lastWake = xTaskGetTickCount();
     uint32_t polls = 0;
     for (;;) {
@@ -343,10 +282,7 @@ void taskMain(void*) {
         if (++polls % kPollsPerRender == 0) {
             render();
         }
-        drainDebugRing();
-#ifdef SENM3DX_DEBUG
-        debug_console::poll(consoleAccess);
-#endif
+        serial_port::poll(uiAccess);
     }
 }
 
