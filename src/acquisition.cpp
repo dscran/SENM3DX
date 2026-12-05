@@ -20,6 +20,7 @@
 #include "senm3dx_frame.h"
 #include "sensor_link.h"
 #include "snapshot.h"
+#include "timed_transport.h"
 
 namespace acquisition {
 namespace {
@@ -35,7 +36,12 @@ constexpr uint32_t kStackCheckIntervalCycles = 1000;
 TaskHandle_t taskHandle = nullptr;
 
 senm3dx::HspiTransport sensorSpi;
+#ifdef SENM3DX_DEBUG
+TimedTransport timedSpi(sensorSpi);
+senm3dx::Driver sensor(timedSpi);
+#else
 senm3dx::Driver sensor(sensorSpi);
+#endif
 senm3dx::SensorLink sensorLink(sensor);
 arbiter::Arbiter commandArbiter(sensor);
 ecat_pdo::Handshake handshake;
@@ -60,6 +66,71 @@ void log(debug::Event event, int32_t a, int32_t b = 0, int32_t c = 0) {
     app::debugRing.push({snapshot.sampleCount, event, a, b, c});
 }
 
+#ifdef SENM3DX_DEBUG
+// Verification counters (design D12): updated here, published in the snapshot, printed by
+// the UI task. Sample numbers are snapshot.sampleCount of the cycle in which the event
+// happened.
+debug::Counters& counters = snapshot.counters;
+bool wasInjecting = false;
+bool isAwaitingFirstValid = false;
+debug::PhaseTimings* cycleTimings = nullptr;  // phase at the start of the running cycle
+
+debug::PhaseTimings* timingsFor(senm3dx::LinkState state) {
+    switch (state) {
+        case senm3dx::LinkState::kIdentifying:
+            return &counters.timings[static_cast<size_t>(debug::Phase::kIdentifying)];
+        case senm3dx::LinkState::kOperational:
+            return &counters.timings[static_cast<size_t>(debug::Phase::kOperational)];
+        case senm3dx::LinkState::kAbsent:
+        case senm3dx::LinkState::kLost:
+            break;
+    }
+    return nullptr;
+}
+
+void traceInjection(bool isInjecting) {
+    if (isInjecting && !wasInjecting) {
+        counters.link.injectSample = snapshot.sampleCount;
+    }
+    wasInjecting = isInjecting;
+}
+
+void traceLinkState(senm3dx::LinkState state) {
+    switch (state) {
+        case senm3dx::LinkState::kLost: counters.link.lostSample = snapshot.sampleCount; break;
+        case senm3dx::LinkState::kIdentifying: counters.link.identifyingSample = snapshot.sampleCount; break;
+        case senm3dx::LinkState::kOperational:
+            counters.link.operationalSample = snapshot.sampleCount;
+            isAwaitingFirstValid = true;
+            break;
+        case senm3dx::LinkState::kAbsent: break;
+    }
+}
+
+void traceSample(bool isValid, bool isInGainSwitch) {
+    counters.gainGap.add(isInGainSwitch);
+    if (isAwaitingFirstValid && isValid) {
+        counters.link.firstValidSample = snapshot.sampleCount;
+        isAwaitingFirstValid = false;
+    }
+    counters.writeFrames = sensor.writeFrames();
+}
+
+void timeMainTask(uint32_t us) {
+    debug::PhaseTimings* timings = timingsFor(sensorLink.state());
+    if (timings != nullptr) {
+        timings->mainTask.add(us);
+    }
+}
+
+void traceEcatStatus(uint8_t status) {
+    const bool isOp = (status & ecat_port::kEsmMask) == ecat_port::kEsmOp;
+    if (isOp && counters.bootToOpMs == 0) {
+        counters.bootToOpMs = static_cast<uint32_t>(esp_timer_get_time() / 1000);
+    }
+}
+#endif
+
 void onBecameOperational() {
     const senm3dx::SensorIdentity& identity = sensorLink.identity();
     coefficients = conversion::coefficientsFrom(identity.calibration);
@@ -78,6 +149,11 @@ void trackLinkState() {
     if (state == lastLinkState && failure == lastLinkFailure) {
         return;
     }
+#ifdef SENM3DX_DEBUG
+    if (state != lastLinkState) {
+        traceLinkState(state);
+    }
+#endif
     lastLinkState = state;
     lastLinkFailure = failure;
     log(debug::Event::kLinkState, static_cast<int32_t>(state), static_cast<int32_t>(failure));
@@ -134,7 +210,14 @@ void exchangeProcessData(const senm3dx::RawSample& raw, const conversion::Measur
         return;
     }
     ecat_port::writeInputs(inputImage);
+#ifdef SENM3DX_DEBUG
+    const int64_t mainTaskStartUs = esp_timer_get_time();
     const uint8_t status = ecat_port::mainTask();
+    timeMainTask(static_cast<uint32_t>(esp_timer_get_time() - mainTaskStartUs));
+    traceEcatStatus(status);
+#else
+    const uint8_t status = ecat_port::mainTask();
+#endif
     if (status != ecatStatus) {
         log(debug::Event::kEcatState, status);
     }
@@ -189,7 +272,11 @@ void runCycle() {
     if (app::requestRawDump.exchange(false)) {
         dumpRawFrames();
     }
-    sensor.setInjectImplausibleFrames(app::injectImplausibleFrames.load(std::memory_order_relaxed));
+    const bool isInjecting = app::injectImplausibleFrames.load(std::memory_order_relaxed);
+    sensor.setInjectImplausibleFrames(isInjecting);
+    traceInjection(isInjecting);
+    cycleTimings = timingsFor(sensorLink.state());
+    timedSpi.setTarget(cycleTimings);
     while (app::hangAcquisition.load(std::memory_order_relaxed)) {
         // fault injection: the task watchdog must reset the controller
     }
@@ -209,6 +296,9 @@ void runCycle() {
     const conversion::Measurement measurement =
         conversion::convert(coefficients, link.sample, commandArbiter.state(), isValid);
     envelopes.add(measurement, isValid);
+#ifdef SENM3DX_DEBUG
+    traceSample(isValid, !result.isSampleValid);
+#endif
 
     exchangeProcessData(link.sample, measurement, isValid);
     ++sampleCounter;
@@ -255,7 +345,13 @@ void taskMain(void*) {
         const uint32_t pendingTicks = ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         const int64_t startUs = esp_timer_get_time();
         runCycle();
-        recordTiming(pendingTicks, static_cast<uint32_t>(esp_timer_get_time() - startUs));
+        const uint32_t cycleUs = static_cast<uint32_t>(esp_timer_get_time() - startUs);
+        recordTiming(pendingTicks, cycleUs);
+#ifdef SENM3DX_DEBUG
+        if (cycleTimings != nullptr) {
+            cycleTimings->cycle.add(cycleUs);  // published with the next snapshot
+        }
+#endif
         if (stackCheckCountdown-- == 0) {
             stackCheckCountdown = kStackCheckIntervalCycles;
             snapshot.acqStackFreeBytes = uxTaskGetStackHighWaterMark(nullptr);

@@ -33,6 +33,7 @@ public:
     int eepromWriteAttempts = 0;
     int unknownCommands = 0;
     int burstReads = 0;
+    int eepromReads = 0;
 
     Senm3dx() {
         reg[0x09] = 0x0F;  // CHANNEL_CTRL: X, Z, Y, temperature enabled
@@ -57,7 +58,7 @@ public:
         switch (tx[0]) {
             case 0x80: registerRead(tx[1], rx, length); break;
             case 0x00: registerWrite(tx, length); break;
-            case 0x81: eepromRead(tx[1], rx, length); break;
+            case 0x81: ++eepromReads; eepromRead(tx[1], rx, length); break;
             case 0x01: ++eepromWriteAttempts; break;
             default: ++unknownCommands; break;
         }

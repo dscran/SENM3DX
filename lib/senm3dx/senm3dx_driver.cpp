@@ -70,6 +70,9 @@ void Driver::writeRegister(uint8_t address, uint8_t value) {
     const uint8_t tx[] = {kCmdRegisterWrite, address, value};
     uint8_t rx[sizeof(tx)];
     spi_.transfer(tx, rx, sizeof(tx));
+#ifdef SENM3DX_DEBUG
+    ++writeFrames_;
+#endif
 }
 
 }  // namespace senm3dx

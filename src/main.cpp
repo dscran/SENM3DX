@@ -10,6 +10,7 @@
 #include "arbiter.h"
 #include "ecat_port.h"
 #include "fw_version.h"
+#include "reset_reason.h"
 #include "snapshot.h"
 #include "ui_task.h"
 
@@ -19,6 +20,7 @@ QueueHandle_t commandQueue = nullptr;
 QueueHandle_t snapshotQueue = nullptr;
 debug::Ring<kDebugRingCapacity> debugRing;
 bool isEcatPresent = false;
+esp_reset_reason_t resetReason = ESP_RST_UNKNOWN;
 
 #ifdef SENM3DX_DEBUG
 std::atomic<bool> injectImplausibleFrames{false};
@@ -30,7 +32,8 @@ std::atomic<bool> requestRawDump{false};
 
 void setup() {
     Serial.begin(115200);
-    Serial.println("SENM3Dx controller " FW_VERSION);
+    app::resetReason = esp_reset_reason();
+    Serial.printf("SENM3Dx controller %s, reset reason: %s\n", FW_VERSION, resetReasonLabel(app::resetReason));
 
     if (!ui_task::initDisplay()) {
         Serial.println("SSD1306 not found");

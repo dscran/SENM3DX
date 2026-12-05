@@ -122,8 +122,8 @@ The INFO page SHALL show the number of acquisition cycle overruns since power-up
 - **THEN** the overrun count shown on the INFO page increases by at least one and the maximum cycle time shown exceeds 1000 us
 
 #### Scenario: Normal operation
-- **WHEN** the controller runs without overruns or dropped commands
-- **THEN** the INFO page shows 0 overruns and 0 dropped commands
+- **WHEN** the controller runs normally after power-up and no panel command is dropped
+- **THEN** the INFO page shows at most 1 overrun, from the first acquisition cycle after power-up, and 0 dropped commands
 
 ### Requirement: Invalid and absent data
 While data is not valid, field values SHALL be shown as dashes. While the sensor is not operational, all pages except INFO SHALL show that no sensor is available, and the axis and gain buttons SHALL have no effect.

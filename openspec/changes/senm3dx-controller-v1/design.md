@@ -2,9 +2,9 @@
 
 ## Context
 
-Hardware (unchanged by this change): ESP32-WROOM, EasyCAT board (LAN9252) on VSPI with chip select GPIO5, SENM3Dx on HSPI (SCLK 14, MISO 12, MOSI 13, CS 15) through a bidirectional level shifter verified at 7.8 MHz, SSD1306 128x64 on I2C (SDA 21, SCL 22), three active-low buttons on GPIO 4, 17, 2. No sensor-presence signal.
+Hardware (unchanged by this change): ESP32-WROOM, EasyCAT board (LAN9252) on VSPI with chip select GPIO5, SENM3Dx on HSPI (SCLK 14, MISO 12, MOSI 13, CS 15) through a bidirectional level shifter, SPI clock 2.8 MHz (7.27 MHz failed on the jumper-wire setup), SSD1306 128x64 on I2C (SDA 21, SCL 22), three active-low buttons on GPIO 4, 17, 2. No sensor-presence signal.
 
-The existing sketch (`SENM3DX.ino`, `SenisM3Dx.*`) shows the intended functionality but is not a model for structure or style. It runs acquisition, EtherCAT and a blocking I2C display update in one loop, which cannot hold 1 kHz: a full SSD1306 frame takes ~25 ms at 400 kHz I2C. Known defects not to carry over: `Gain::OFF = 4` written to G_CTRL (sets bit 2, does not disable the channel), no busy-flag check before gain writes, a gain register read over SPI on every conversion, SPI clock left at 800 kHz.
+The existing sketch (`SENM3DX.ino`, `SenisM3Dx.*`) shows the intended functionality but is not a model for structure or style. It runs acquisition, EtherCAT and a blocking I2C display update in one loop, which cannot hold 1 kHz: a full SSD1306 frame takes ~25 ms at 400 kHz I2C. Known defects not to carry over: `Gain::OFF = 4` written to G_CTRL (sets bit 2, does not disable the channel), no busy-flag check before gain writes, a gain register read over SPI on every conversion.
 
 The Senis Python reference (`threeDhall_sw`) confirms the SPI framing, the EEPROM 0xA5 acknowledge scan, the chip ID location (EEPROM 0x1F8-0x1FD, written by Senis tooling) and that Senis itself applies offset/sensitivity correction digitally on the host.
 
@@ -68,7 +68,7 @@ Nominal temperature uses the datasheet (Table 11: 19913 counts at 0 degC, 168 co
 
 ### D5: Compact int16 calibration encoding
 
-Chosen over float32 (112 B) to leave ~60 B spare in the 120 B region for later additions such as cross-axis terms. Resolution (1 count offset, 10 ppm sensitivity) is far finer than the 5 % accuracy target. Little-endian matches the ESP32 and the sensor's own LSB-first ADC registers. CRC-16/CCITT-FALSE is widely available in Python (`crcmod`, `binascii.crc_hqx` with init 0xFFFF) for the calibration project.
+Chosen over float32 (112 B) to leave ~60 B spare in the 120 B region for later additions such as cross-axis terms. Resolution (1 count offset, 10 ppm sensitivity) is far finer than the accuracy target of 2 mT + 5 % of reading. Little-endian matches the ESP32 and the sensor's own LSB-first ADC registers. CRC-16/CCITT-FALSE is widely available in Python (`crcmod`, `binascii.crc_hqx` with init 0xFFFF) for the calibration project.
 
 ### D6: PDO ordering for natural alignment
 
@@ -133,17 +133,28 @@ Supervision:
 
 Instrumentation (shown on the INFO page, also useful during bring-up):
 
-- Cycle overrun counter: incremented when a timer notification arrives while the previous cycle is still running (notifications are counted, so overruns are detected, not silently merged).
+- Cycle overrun counter: incremented when a timer notification arrives while the previous cycle is still running (notifications are counted, so overruns are detected, not silently merged). The first cycle after power-up may overrun once (measured 1438 us): it runs the initial sensor probe (burst + 8 register reads) and the first `MainTask()` with cold caches. Accepted; later probes, identification (1 EEPROM read per cycle) and normal cycles stay below 1 ms, so the counter reads at most 1 in normal operation.
 - Maximum and recent cycle execution time in microseconds.
 - Command-queue drop counter.
 - Stack high-water marks of both tasks; FreeRTOS stack overflow checking enabled. UI task stack sized at least 8 KB for float formatting.
+
+Verification instrumentation (`esp32_debug` only, compiled out of the release build):
+
+- The acquisition task only updates counters; the UI task formats and prints them on serial commands. Counters:
+  - time for the burst read, each EEPROM read and `MainTask()` via `esp_timer_get_time()`: min/mean/max, kept separately for identifying and operational;
+  - SPI write frames, counted in the driver's single write path;
+  - invalid samples per gain change;
+  - time from boot to EtherCAT OP;
+  - the reset reason, read once at startup.
+- Check commands print one line per verification item, `CHECK <id> PASS|FAIL key=value ...`, judged against the thresholds in `docs/verification.md`. A host script may drive them later.
+- "No write without a sensor / before the first command" is shown by the write-frame counter plus the host tests, not by a bus trace.
 
 ## Risks / Trade-offs
 
 - [Per-channel ADC rate is only ~1.125 kSPS with all four channels enabled (4.5 kSPS shared)] -> close to the 1 kHz read rate; occasional repeated raw values are possible. Mitigation: measure on hardware; the sample counter makes duplicates visible to the PLC.
 - [Chip ID at EEPROM 0x1F8 is marked "legacy" in Senis code] -> verify on the actual sensor; if absent, display/report the raw bytes and record the finding.
 - [Spare EEPROM region is "unused" in the datasheet but not explicitly released for user data] -> verify on one sensor that writing 0x180-0x1F7 plus ASIC checksum update leaves the sensor operational; the calibration project backs up the full EEPROM before writing.
-- [EasyCAT `MainTask()` duration over SPI is unknown] -> measure early; budget for the 1 ms cycle is SPI sensor burst (~15 us at 7.8 MHz) + conversion + MainTask.
+- [EasyCAT `MainTask()` duration over SPI is unknown] -> measure early. Budget for the 1 ms cycle: burst read max <= 200 us and operational cycle max <= 800 us (20 % margin), checked with `esp32_debug` `s`. SPI frame time ~= 16 us fixed overhead (SPI transaction setup, chip select) + bytes x 8 / SPI clock; measured: burst (12 bytes) 136 us at 800 kHz and 50 us at 2.76 MHz (80 MHz / 29, set as 2.8 MHz), EEPROM read (19 bytes) 207 us and 71 us. Burst min/mean/max at 2.8 MHz: 49/50/74 us. Measured 2026-12-05 (`esp32_debug`, `s`, in OP, sensor SPI at 800 kHz): `MainTask()` min/mean/max 220/299/434 us over 73138 operational cycles, about 30-45 % of the 1 ms budget; burst 136 us (172 max); typical cycle ~460 us. During identification 4 EEPROM reads per cycle (207 us each at 800 kHz) pushed the cycle to ~1.29 ms, so every identification cycle overran (17 per identification). Changed to 1 EEPROM read per cycle (`SensorLink::kEepromReadsPerCycle`): ~650 us per identification cycle, identification takes ~66 ms (well inside the 1 s re-probe requirement).
 - [GPIO 2, 12 and 15 are ESP32 strapping pins (button on 2; HSPI MISO on 12, CS on 15)] -> a level shifter or pull-up holding GPIO12 high at reset selects 1.8 V flash and prevents boot; GPIO2 must be low/floating to enter download mode. Verify boot and flashing with the sensor connected; if problematic, remap HSPI via GPIO matrix and move the button (spec unaffected).
 - [NaN in REAL32 inputs] -> TwinCAT handles IEEE NaN, but downstream logging/analysis must tolerate it; DataValid is the authoritative indicator.
 - [Free-running acquisition beats against the PLC cycle] -> PLC sees occasional duplicate or skipped counters; accepted for logging.

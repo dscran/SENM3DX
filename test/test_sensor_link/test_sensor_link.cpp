@@ -89,7 +89,8 @@ void test_startup_without_sensor_reports_absent_without_writes() {
 void test_startup_with_sensor_identifies() {
     const int cycles = runUntilOperational();
     TEST_ASSERT_TRUE(cycles > 0);
-    TEST_ASSERT_TRUE(cycles <= 1 + 66 / 4 + 1);
+    constexpr size_t kReads = SensorLink::kEepromReadsPerCycle;
+    TEST_ASSERT_TRUE(cycles <= static_cast<int>(1 + (66 + kReads - 1) / kReads));  // probe + reads
     TEST_ASSERT_EQUAL_HEX8_ARRAY(kChipId, link->identity().chipId, kChipIdLength);
     TEST_ASSERT_EQUAL(static_cast<int>(calblock::Status::kValid),
                       static_cast<int>(link->identity().calibration.status));
@@ -98,6 +99,19 @@ void test_startup_with_sensor_identifies() {
     TEST_ASSERT_TRUE(link->takeBecameOperational());
     TEST_ASSERT_FALSE(link->takeBecameOperational());
     TEST_ASSERT_EQUAL(0, chip.writes.size());
+}
+
+// Each EEPROM read frame takes ~207 us at 800 kHz: more than one per cycle overruns 1 ms.
+void test_identification_eeprom_reads_per_cycle_capped() {
+    int maxReadsPerCycle = 0;
+    while (!link->isOperational()) {
+        const int before = chip.eepromReads;
+        link->runCycle();
+        const int reads = chip.eepromReads - before;
+        maxReadsPerCycle = reads > maxReadsPerCycle ? reads : maxReadsPerCycle;
+    }
+    TEST_ASSERT_EQUAL(66, chip.eepromReads);  // chip ID + calibration block, each byte once
+    TEST_ASSERT_EQUAL(static_cast<int>(SensorLink::kEepromReadsPerCycle), maxReadsPerCycle);
 }
 
 void test_initial_state_adopted_from_sensor() {
@@ -265,6 +279,7 @@ int main() {
     RUN_TEST(test_probe_fails_on_inconsistent_config);
     RUN_TEST(test_startup_without_sensor_reports_absent_without_writes);
     RUN_TEST(test_startup_with_sensor_identifies);
+    RUN_TEST(test_identification_eeprom_reads_per_cycle_capped);
     RUN_TEST(test_initial_state_adopted_from_sensor);
     RUN_TEST(test_absent_calibration_block);
     RUN_TEST(test_asic_eeprom_invalid_still_operated);

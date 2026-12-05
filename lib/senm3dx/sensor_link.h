@@ -48,7 +48,10 @@ class SensorLink {
 public:
     static constexpr uint32_t kReprobeIntervalCycles = 500;  // spec: at least once per second
     static constexpr uint32_t kLossThreshold = 10;           // consecutive implausible bursts
-    static constexpr size_t kEepromReadsPerCycle = 4;
+    // One single-byte EEPROM read frame per cycle (~207 us at the current 800 kHz SPI clock):
+    // 4 per cycle overran the 1 ms cycle on every identification cycle. Identification then
+    // takes ~66 cycles (chip ID + calibration block).
+    static constexpr size_t kEepromReadsPerCycle = 1;
     static constexpr uint32_t kIdentifyTimeoutCycles = 1000;
     static constexpr uint16_t kChipIdAddress = 0x1F8;
 

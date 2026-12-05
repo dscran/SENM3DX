@@ -6,6 +6,7 @@
 
 #include "calblock.h"
 #include "conversion.h"
+#include "debug_stats.h"
 #include "envelope.h"
 #include "sensor_link.h"
 #include "sensor_types.h"
@@ -31,6 +32,9 @@ struct Snapshot {
     uint32_t maxCycleUs;
     uint32_t lastCycleUs;
     uint32_t acqStackFreeBytes;
+#ifdef SENM3DX_DEBUG
+    debug::Counters counters;  // verification counters, printed by the serial console
+#endif
 };
 
 }  // namespace ui

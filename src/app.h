@@ -3,6 +3,7 @@
 // fault-injection flags (design D1).
 #pragma once
 
+#include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 
@@ -19,6 +20,7 @@ extern QueueHandle_t commandQueue;   // UI posts panel commands; full -> newest 
 extern QueueHandle_t snapshotQueue;  // length 1: acquisition overwrites, UI peeks
 extern debug::Ring<kDebugRingCapacity> debugRing;
 extern bool isEcatPresent;           // set in setup() before the tasks start
+extern esp_reset_reason_t resetReason;  // read once in setup()
 
 #ifdef SENM3DX_DEBUG
 // Fault injection, set from the serial console by the UI task.

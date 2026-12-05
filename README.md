@@ -9,7 +9,7 @@ display and three buttons.
 | Part | Connection |
 |---|---|
 | ESP32-WROOM (esp32dev) | |
-| SENM3Dx v2 sensor | HSPI: SCLK 14, MISO 12, MOSI 13, CS 15; SPI mode 1, 7.8 MHz, through a bidirectional level shifter |
+| SENM3Dx v2 sensor | HSPI: SCLK 14, MISO 12, MOSI 13, CS 15; SPI mode 1, 2.8 MHz (2.76 MHz actual), through a bidirectional level shifter |
 | EasyCAT board (LAN9252) | VSPI: SCLK 18, MISO 19, MOSI 23, CS 5 |
 | SSD1306 OLED 128x64 | I2C: SDA 21, SCL 22, address 0x3C, 400 kHz |
 | Buttons, active low | axis GPIO 4, gain GPIO 17, page GPIO 2 |
@@ -69,14 +69,32 @@ pio test -e native                  # host unit tests of the pure modules
 The firmware version (`git describe --always --dirty`) is printed at startup and shown on the
 INFO page.
 
-Debug build with fault injection on the serial console (`f` toggles implausible sensor frames,
-`h` hangs the acquisition task to trigger the watchdog, `q` floods the panel command queue,
-`r` prints one raw burst frame and one raw 64-byte EEPROM read frame in hex, `b` prints the raw
-button pin levels for 3 s; every debounced button press is logged):
+The startup banner also shows the reset reason.
+
+The debug build (`esp32_debug`) adds verification counters and serial console commands (one
+character each, no Enter needed). Every debounced button press is logged.
 
 ```sh
 pio run -e esp32_debug -t upload && pio device monitor
 ```
+
+| Key | Action |
+|---|---|
+| `?` | list the commands |
+| `i` | info: firmware version, reset reason, sensor state, chip ID, calibration status and date, ASIC STATUS bits |
+| `s` | statistics: burst / EEPROM read / `MainTask()` / cycle times (n, min/mean/max in us, identifying and operational), max cycle time over all states, overruns, SPI write frames, invalid samples per gain change, boot to EtherCAT OP, dropped commands, stack |
+| `a` | `CHECK A1` (1 kHz rate) and `CHECK A3` (display at 10 Hz): 10 s window, pages cycle every second |
+| `l` | `CHECK A7`: sensor loss after 10 implausible samples and re-identification before valid data |
+| `q` | `CHECK A5`: floods the panel command queue, prints the drop counter before and after |
+| `w` | `CHECK B6`: no SPI write frames since boot |
+| `t` | toggle tightened thresholds, to see the checks FAIL |
+| `f` | implausible sensor frames on/off |
+| `h` | hang the acquisition task (watchdog reset) |
+| `r` | one raw burst frame and one raw 64-byte EEPROM read frame in hex |
+| `b` | raw button pin levels for 3 s |
+
+Checks print one line `CHECK <id> PASS|FAIL key=value ...`; the criteria are in
+`docs/verification.md`. The release build (`esp32`) contains none of this.
 
 Calibration block test vectors (`test/vectors/calblock/`) are regenerated with
 `python3 test/vectors/calblock/generate.py`.

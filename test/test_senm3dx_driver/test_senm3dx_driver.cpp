@@ -115,6 +115,24 @@ void test_no_eeprom_write_ever() {
     TEST_ASSERT_EQUAL(0, chip.unknownCommands);
 }
 
+// The debug-build write counter sees every write frame and nothing else (native tests
+// build with SENM3DX_DEBUG).
+void test_write_frame_counter_counts_writes_only() {
+    const uint32_t before = driver.writeFrames();
+    RawSample s{};
+    uint8_t value = 0;
+    uint8_t rx[16] = {};
+    driver.readBurst(s);
+    driver.readChannelState();
+    driver.readEeprom(0x180, value);
+    driver.readBurstFrame(rx, sizeof(rx));
+    TEST_ASSERT_EQUAL_UINT32(before, driver.writeFrames());
+    driver.setGain(kAxisX, kG15);
+    driver.setChannelEnable(0x00);
+    TEST_ASSERT_EQUAL_UINT32(before + 2, driver.writeFrames());
+    TEST_ASSERT_EQUAL(2, chip.writes.size());
+}
+
 // --- diagnostic raw frames ---
 
 void test_raw_burst_frame_beyond_temperature() {
@@ -163,6 +181,7 @@ int main() {
     RUN_TEST(test_eeprom_read_ack_positions);
     RUN_TEST(test_eeprom_read_without_ack_fails);
     RUN_TEST(test_no_eeprom_write_ever);
+    RUN_TEST(test_write_frame_counter_counts_writes_only);
     RUN_TEST(test_raw_burst_frame_beyond_temperature);
     RUN_TEST(test_raw_eeprom_frame_shows_late_ack);
     RUN_TEST(test_raw_frame_length_capped);

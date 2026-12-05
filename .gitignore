@@ -1,5 +1,6 @@
 # tools
 .claude/
+.clangd
 
 # Prerequisites
 *.d

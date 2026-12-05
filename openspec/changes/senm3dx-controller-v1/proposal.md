@@ -6,7 +6,7 @@ The existing sketch reads the Senis SENM3Dx 3D Hall sensor and shows values on a
 
 ## What Changes
 
-- New controller firmware for ESP32 + EasyCAT (LAN9252) + SSD1306 128x64 OLED + three push buttons, connected to a SENM3Dx over SPI (7.8 MHz, through the existing level shifter). The existing sketch is used only as a functional reference; it is replaced, not refactored.
+- New controller firmware for ESP32 + EasyCAT (LAN9252) + SSD1306 128x64 OLED + three push buttons, connected to a SENM3Dx over SPI (2.8 MHz, through the existing level shifter). The existing sketch is used only as a functional reference; it is replaced, not refactored.
 - Free-running 1 kHz acquisition of X/Y/Z field and temperature, with a sample counter and data-valid flag published to the PLC.
 - Conversion of raw ADC counts to mT and degC using a calibration block stored in the sensor chip's spare EEPROM, falling back to nominal datasheet values when the block is absent or corrupt.
 - Definition of that calibration block format as a contract shared with a separate (Python) calibration project.
@@ -42,4 +42,4 @@ None (no existing specs).
 - **Code**: `SENM3DX.ino`, `SenisM3Dx.h/.cpp` are rewritten; `EtherCAT_interface.h` is regenerated with Easy Configurator for the new PDO layout, together with the matching ESI file for TwinCAT.
 - **Dependencies**: ESP32 Arduino core (or equivalent, see design), EasyCAT library, Adafruit SSD1306/GFX.
 - **External systems**: TwinCAT project must import the new ESI and implement the command handshake; the calibration project must write blocks per `sensor-calibration-block`.
-- **Hardware**: No changes required. Documents existing assumptions: bidirectional level shifter rated for 7.8 MHz, no sensor-presence signal.
+- **Hardware**: No changes required. Documents existing assumptions: bidirectional level shifter verified at 2.8 MHz, no sensor-presence signal.

@@ -40,11 +40,19 @@ public:
     // Fault injection for on-target tests (debug builds): every burst reads as implausible.
     void setInjectImplausibleFrames(bool inject) { injectImplausible_ = inject; }
 
+#ifdef SENM3DX_DEBUG
+    // SPI write frames issued so far, counted in writeRegister(), the only write path.
+    uint32_t writeFrames() const { return writeFrames_; }
+#endif
+
 private:
     void writeRegister(uint8_t address, uint8_t value);
 
     SpiTransport& spi_;
     bool injectImplausible_ = false;
+#ifdef SENM3DX_DEBUG
+    uint32_t writeFrames_ = 0;
+#endif
 };
 
 }  // namespace senm3dx

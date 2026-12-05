@@ -3,12 +3,14 @@
 #include <Adafruit_SSD1306.h>
 #include <Arduino.h>
 #include <Wire.h>
+#include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
 #include "app.h"
 #include "arbiter.h"
 #include "button.h"
+#include "debug_console.h"
 #include "format.h"
 #include "fw_version.h"
 #include "panel.h"
@@ -23,10 +25,6 @@ constexpr int kScreenHeight = 64;
 constexpr uint8_t kScreenAddress = 0x3C;
 constexpr uint32_t kI2cClockHz = 400000;
 constexpr int kLineHeight = 8;
-
-constexpr uint8_t kPinAxisButton = 4;
-constexpr uint8_t kPinGainButton = 17;
-constexpr uint8_t kPinPageButton = 2;
 
 constexpr uint32_t kPollPeriodMs = 10;
 constexpr uint32_t kPollsPerRender = 10;  // 10 Hz
@@ -63,6 +61,11 @@ uint32_t measuredRateHz = 0;
 
 uint32_t lastPanelErrors = 0;
 uint32_t panelErrorUntilMs = 0;
+
+#ifdef SENM3DX_DEBUG
+debug_console::RenderStats renderStats{};
+debug_console::UiAccess consoleAccess{panel, droppedCommands, renderStats};
+#endif
 
 bool isSensorOperational() {
     return snapshot.linkState == senm3dx::LinkState::kOperational;
@@ -240,7 +243,7 @@ void updateDerivedState(uint32_t nowMs) {
     }
 }
 
-void render() {
+void renderFrame() {
     xQueuePeek(app::snapshotQueue, &snapshot, 0);
     updateDerivedState(millis());
     if (!isDisplayPresent) {
@@ -260,6 +263,20 @@ void render() {
         }
     }
     display.display();
+}
+
+void render() {
+#ifdef SENM3DX_DEBUG
+    const int64_t startUs = esp_timer_get_time();
+    renderFrame();
+    const uint32_t us = static_cast<uint32_t>(esp_timer_get_time() - startUs);
+    ++renderStats.count;
+    if (us > renderStats.maxUs) {
+        renderStats.maxUs = us;
+    }
+#else
+    renderFrame();
+#endif
 }
 
 const char* rawFrameLabel(debug::RawFrame kind) {
@@ -312,99 +329,6 @@ void drainDebugRing() {
     }
 }
 
-#ifdef SENM3DX_DEBUG
-// Serial 'b': raw button pin levels for 3 s. Sampled at every 10 ms poll; every 100 ms one line
-// with each pin's current level and how often it changed in that window (changes without a
-// press = floating or marginal input).
-constexpr uint32_t kButtonDumpPolls = 300;
-constexpr uint32_t kButtonDumpReportPolls = 10;
-
-struct PinProbe {
-    const char* name;
-    uint8_t pin;
-    int lastLevel;
-    uint32_t changes;
-};
-
-PinProbe pinProbes[] = {
-    {"axis GPIO4", kPinAxisButton, -1, 0},
-    {"gain GPIO17", kPinGainButton, -1, 0},
-    {"page GPIO2", kPinPageButton, -1, 0},
-};
-uint32_t buttonDumpPollsLeft = 0;
-
-void startButtonDump() {
-    for (PinProbe& probe : pinProbes) {
-        probe.lastLevel = -1;
-        probe.changes = 0;
-    }
-    buttonDumpPollsLeft = kButtonDumpPolls;
-    Serial.println("button pins, level/changes per 100 ms (1 = high = released for active-low):");
-}
-
-void printButtonLevels() {
-    for (PinProbe& probe : pinProbes) {
-        Serial.printf("  %s %d/%lu", probe.name, probe.lastLevel, static_cast<unsigned long>(probe.changes));
-        probe.changes = 0;
-    }
-    Serial.println();
-}
-
-void sampleButtonLevels() {
-    if (buttonDumpPollsLeft == 0) {
-        return;
-    }
-    --buttonDumpPollsLeft;
-    for (PinProbe& probe : pinProbes) {
-        const int level = digitalRead(probe.pin);
-        if (probe.lastLevel >= 0 && level != probe.lastLevel) {
-            ++probe.changes;
-        }
-        probe.lastLevel = level;
-    }
-    if (buttonDumpPollsLeft % kButtonDumpReportPolls == 0) {
-        printButtonLevels();
-    }
-}
-
-void floodCommandQueue() {
-    arbiter::Command noOp{};  // kSet with nothing selected: completes without a write
-    noOp.source = arbiter::Source::kPanel;
-    for (int i = 0; i < 20; ++i) {
-        if (xQueueSend(app::commandQueue, &noOp, 0) != pdTRUE) {
-            ++droppedCommands;
-        }
-    }
-}
-
-void handleDebugCommands() {
-    while (Serial.available() > 0) {
-        switch (Serial.read()) {
-            case 'f':
-                app::injectImplausibleFrames.store(!app::injectImplausibleFrames.load());
-                Serial.printf("inject implausible frames: %d\n", app::injectImplausibleFrames.load() ? 1 : 0);
-                break;
-            case 'h':
-                Serial.println("hanging the acquisition task");
-                app::hangAcquisition.store(true);
-                break;
-            case 'r':
-                app::requestRawDump.store(true);
-                break;
-            case 'b':
-                startButtonDump();
-                break;
-            case 'q':
-                floodCommandQueue();
-                Serial.printf("dropped commands: %lu\n", static_cast<unsigned long>(droppedCommands));
-                break;
-            default:
-                break;
-        }
-    }
-}
-#endif
-
 void taskMain(void*) {
     TickType_t lastWake = xTaskGetTickCount();
     uint32_t polls = 0;
@@ -416,8 +340,7 @@ void taskMain(void*) {
         }
         drainDebugRing();
 #ifdef SENM3DX_DEBUG
-        sampleButtonLevels();
-        handleDebugCommands();
+        debug_console::poll(consoleAccess);
 #endif
     }
 }
