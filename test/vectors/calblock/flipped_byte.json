@@ -1,0 +1,4 @@
+{
+  "classification": "corrupt",
+  "note": "byte 20 XOR 0x01"
+}

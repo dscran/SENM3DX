@@ -1,3 +1,6 @@
+# tools
+.claude/
+
 # Prerequisites
 *.d
 
@@ -39,3 +42,7 @@
 
 # debug information files
 *.dwo
+
+# PlatformIO
+.pio/
+compile_commands.json
