@@ -36,5 +36,5 @@
 
 ## Workflow follow-up
 
-- `senm3dx-controller-v1` (including task 9.8) must be archived before this change, so that its capability specs exist under `openspec/specs/`.
+- Implementation can start once `senm3dx-controller-v1` task 9.8 is done. Archive `senm3dx-controller-v1` before archiving this change, so that its capability specs exist under `openspec/specs/`.
 - After archiving this change, start `calibration-via-controller` (serial-only calibration block write with staging and CRC-confirmed commit).
