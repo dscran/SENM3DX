@@ -2,6 +2,9 @@
 .claude/
 .clangd
 
+# non-public docs
+SENM3Dx_v2_Preliminary_Datasheet_r1.2-1.pdf
+
 # Prerequisites
 *.d
 

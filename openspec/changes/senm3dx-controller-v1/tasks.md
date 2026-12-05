@@ -9,7 +9,7 @@
 - [x] 1.5 Generate `compile_commands.json` (`pio run -t compiledb`) and replace the hand-written `.clangd` include paths with it; verify clangd resolves `Arduino.h` and `freertos/FreeRTOS.h` in `src/main.cpp`
 - [x] 1.6 Add a pre-build script that injects `FW_VERSION` from `git describe --always --dirty`; verify the string appears in the build output and in a test print on the serial monitor
 - [x] 1.7 Hardware bring-up check for strapping pins (GPIO 2, 12, 15): with sensor, level shifter and buttons connected, flash and power-cycle the board 5 times; verify it boots every time and upload works without disconnecting anything; if not, record the failure and remap pins before continuing
-- [ ] 1.8 Rewrite `README.md` with hardware overview and build/flash/test commands; verify each documented command runs as written
+- [x] 1.8 Rewrite `README.md` with hardware overview and build/flash/test commands; verify each documented command runs as written
 
 ## 2. Calibration block (`lib/calblock`, pure)
 
@@ -58,9 +58,9 @@
 - [x] 8.1 Implement pure button edge detection and debouncing (one action per press, no repeat on hold, presses 200 ms apart both registered) for active-low buttons on GPIO 4 (axis), 17 (gain), 2 (page); verify unit tests for bounce, 3 s hold, and two presses 200 ms apart
 - [ ] 8.2 Implement the UI task on core 0 (8 KB stack, 10 ms button polling, 10 Hz rendering, snapshot via `xQueuePeek`, SSD1306 at 400 kHz I2C); axis button and page button handled locally, gain button posts `CycleGain`; verify on target that the display refreshes at 10 Hz while the overrun counter stays 0, and that a PLC gain change appears within 200 ms
 - [ ] 8.3 Implement FIELD and RAW pages with pure formatting helpers (decimals 3/2/2/1 for gain codes 0-3, G3000/G1500/G150/G15 labels, overrange marker, dashes when invalid, `off` for disabled axes, NO SENSOR screen, EtherCAT state and calibration status); verify unit tests (1234.56 mT at G15 -> "+1234.6") and visual check on target for each state
-- [ ] 8.4 Implement the PLOT page: 120-column envelope ring buffer, empty columns for skipped envelope sequence numbers and invalid intervals, fixed full scale per gain (+/-20/40/400/4000 mT) with clipping, clear on axis or gain change, header with axis, gain and value, `off` display; verify unit tests for ring buffer, sequence-gap handling and pixel scaling, and on target that a short magnet swipe shows as a spike
+- [x] 8.4 Implement the PLOT page: 120-column envelope ring buffer, empty columns for skipped envelope sequence numbers and invalid intervals, fixed full scale per gain (+/-20/40/400/4000 mT) with clipping, clear on axis or gain change, header with axis, gain and value, `off` display; verify unit tests for ring buffer, sequence-gap handling and pixel scaling, and on target that a short magnet swipe shows as a spike
 - [ ] 8.5 Implement the INFO page (chip ID, calibration status and date as YYYY-MM-DD, ASIC EEPROM status, EtherCAT state, measured acquisition rate, firmware version, overruns, max cycle time in us, dropped commands, stack high-water marks during development); verify a unit test for days-since-epoch to date conversion and visual check on target
-- [ ] 8.6 Ensure axis and gain buttons have no effect on the INFO page and while the sensor is not operational; verify on target
+- [x] 8.6 Ensure axis and gain buttons have no effect on the INFO page and while the sensor is not operational; verify on target
 
 ## 9. Integration and hardware verification
 
@@ -71,7 +71,7 @@
 - [x] 9.5 Add the report commands: `i` prints firmware version, reset reason, chip ID, calibration status and date, and the ASIC STATUS bits; `s` prints the 9.4 counters plus overruns, max cycle time and the drop counter; the boot banner adds the reset reason; verify on target that the output covers B2, B4 and the B3 timing
 - [x] 9.6 Add check commands printing one `CHECK <id> PASS|FAIL key=value ...` line each: A1/A3 10 s window with automatic page cycling including PLOT (10000 +/- 10 samples, 0 overruns); A7 loss/recovery cycle via the existing fault injection (lost after 10 samples, re-identified before data is valid, cycle counts reported); A5 `q` prints the drop counter before and after; B6 write frames = 0; verify on target, including that a check can FAIL (e.g. with a deliberately tightened threshold)
 - [x] 9.7 Rewrite the affected procedures in `docs/verification.md` to use the debug commands, and list the commands in `README.md` and the `platformio.ini` comment; verify every documented command runs as written
-- [ ] 9.8 Add the debug command `e`: dump all 256 sensor EEPROM bytes (read-only, single-byte reads, busy-aware, at most one read per acquisition cycle), printed as a hex table with the byte sum mod 256 and the key at 0x1FE; verify host tests for the dump state machine (no write, all addresses read once) and, on target, record the dump and whether the sum explains the ASIC checksum-error flag (B4 finding)
+- [x] 9.8 Add the debug command `e`: dump all 256 sensor EEPROM bytes (read-only, single-byte reads, busy-aware, at most one read per acquisition cycle), printed as a hex table with the byte sum mod 256 and the key at 0x1FE; verify host tests for the dump state machine (no write, all addresses read once) and, on target, record the dump and whether the sum explains the ASIC checksum-error flag (B4 finding)
 - [ ] 9.9 Convert, pack and publish each sample with the channel state in effect when it was read, i.e. taken before the arbiter's step in that cycle (the cycle in which a gain is written currently converts the old-gain sample with the new gain's coefficients and reports it valid); verify a host test where the write cycle's sample at G3000 is not converted with G15 coefficients, and on target that the PLC log of a gain change (E4) shows no single-sample spike
 
 ## Workflow follow-up

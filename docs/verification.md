@@ -11,7 +11,7 @@ counters and serial commands (`pio run -e esp32_debug -t upload`); serial consol
 
 Debug console (`esp32_debug`, one key per command, `?` lists them): `i` info report, `s`
 statistics report, `a`/`l`/`q`/`w` checks, `t` tightened thresholds, `f`/`h` fault injection,
-`r`/`b` diagnostics (see `README.md`). A check prints one line
+`r`/`b`/`e` diagnostics (see `README.md`). A check prints one line
 `CHECK <id> PASS|FAIL key=value ...`; copy that line into the result column. Pass criteria:
 
 | Check | Key | PASS when |
@@ -36,6 +36,29 @@ that a check can fail, press `t` (A1 tolerance 0 samples, A7 expects 9 instead o
 | B4 | Chip ID | INFO page or `i` shows the chip ID. Record whether it is non-zero on the actual sensor (Senis marks 0x1F8 "legacy"). | 4.3 | 2026-12-05: chip ID reads **000000000000** on this sensor (0x1F8-0x1FD not programmed). Finding: `i` shows ASIC STATUS 0x1D -> **EEPROM checksum error set** at power-up (bit 0; bits 2-4 are the dynamic comparator flags), key valid. Relevant for C1 |
 | B5 | Startup with sensor | Sensor connected: becomes operational, FIELD page shows values, gains match the sensor's own power-up gains, no write before the first panel/PLC command. | 4.3 | **pass** 2026-12-05: operational, sensible values, sensor gains adopted (P6). No-write before the first command: **pass** 2026-12-05, `CHECK B6 PASS write_frames=0 sensor=ok` after startup, before any command |
 | B6 | Startup without sensor | Sensor connected but its supply off (or cable off before power-up): NO SENSOR, state "absent". `esp32_debug`, `w`: `CHECK B6 PASS write_frames=0` (counted in the driver's only write path). Evidence = this counter + host tests (`test_sensor_link`: no write without a sensor; `test_senm3dx_driver`: the counter sees every write); no bus trace needed. Run `w` also after B5 startup before any command. | 4.3 | NO SENSOR: **pass** 2026-12-05. Write-frame counter without sensor: open (run `w` with the sensor unpowered) |
+| B7 | EEPROM dump | Sensor operational, no gain change running: `esp32_debug`, `e` prints 16 lines 0x100-0x1F0 and the sum line. Record the dump (keep a copy as a backup reference for C1) and whether `sum` != 0 explains the checksum-error flag from B4; compare `checksum 0x1FF` with `for sum 0`. `w` afterwards still shows `write_frames=0`. | 9.8 | **pass** 2026-12-05, dump below. Sum of all 256 bytes = **0x3B != 0 -> explains the checksum-error flag** (B4); key 0x1FE = 0xA5 valid; 0x1FF holds 0x22, a sum of 0 needs 0xE7. Sum recomputed independently in Python: 0x3B. No simple variant reproduces 0x22 (XOR, sum of 0x100-0x17F, with/without key, datasheet `256 - sum`). Chip ID 0x1F8-0x1FD = 0. **0x19B = 0xFE** is the only non-zero byte in the spare region, inside the planned calibration block (block offset 27 = high byte of offset[G15][Y]); the magic at 0x180 is 00 00, so the controller reports the calibration as absent |
+
+B7 dump (2026-12-05, sensor on the bench):
+
+```
+0x100: 00 12 13 11 39 3C 00 00 00 7F 00 00 00 00 15 00
+0x110: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x120: 00 00 7F 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x130: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x140: 0E 12 0E 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x150: 0E 12 0E 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x160: 0E 12 0E 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x170: 0E 12 0E 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x180: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x190: 00 00 00 00 00 00 00 00 00 00 00 FE 00 00 00 00
+0x1A0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x1B0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x1C0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x1D0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x1E0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+0x1F0: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 A5 22
+sum mod 256 = 0x3B (checksum error), key 0x1FE = 0xA5 (valid), checksum 0x1FF = 0x22, for sum 0: 0xE7
+```
 
 ## Acquisition and timing
 
@@ -56,7 +79,7 @@ that a check can fail, press `t` (A1 tolerance 0 samples, A7 expects 9 instead o
 | E1 | EEPROM image | After loading `esi/SENM3DX.bin`: EEPROM read-back or TwinCAT online scan shows PDO sizes 33 in / 6 out. | 6.2 | **pass** 2026-12-05: PLC sees the device with the new image |
 | E2 | OP and inputs | TwinCAT with the imported ESI reaches OP; all input variables update. | 6.4 | **pass** 2026-12-05: OP reached, inputs update once linked |
 | E3 | Gain change from the PLC | Documented handshake from a TwinCAT test program: CmdAck follows, CmdError 0, GainX/Y/Z in the inputs change. | 6.5 | **pass** 2026-12-05: gain change from the PLC works |
-| E4 | Gain change gap | PLC log during a gain change: a few samples with DataValid 0 and NaN fields, SampleCounter continues without a gap. `esp32_debug`, `s`: invalid samples per gain change (last/max) agree with the PLC log. | 9.3 | |
+| E4 | Gain change gap | PLC log during a gain change: a few samples with DataValid 0 and NaN fields, SampleCounter continues without a gap. No single-sample spike before the gap: the last valid sample at the old gain has the old gain's value (e.g. ~1 mT at G3000 -> G15 must not show ~167 mT, task 9.9). Gain and ChannelEnable inputs already show the new state in the cycle where CmdAck = CmdCounter. `esp32_debug`, `s`: invalid samples per gain change (last/max) agree with the PLC log. | 9.3, 9.9 | |
 | E5 | Last writer wins | PLC sets GainZ = 2, then the panel cycles Z: inputs show 3. Then a PLC command: PLC value in effect. | 9.3 | **pass** 2026-12-05: panel and PLC, last writer wins |
 | E6 | Cable removal | Remove the EtherCAT cable during operation: gain/channel unchanged, panel keeps working, ECAT state shows not OP. | 9.3 | |
 | E7 | OFF via panel | Cycle an axis to OFF: PLC sees NaN for that field and the ChannelEnable bit cleared; temperature still valid. | 9.3 | |

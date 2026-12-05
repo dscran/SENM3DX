@@ -6,6 +6,7 @@
 
 #include <stdint.h>
 
+#include "debug_ring.h"
 #include "panel.h"
 
 namespace debug_console {
@@ -24,6 +25,9 @@ struct UiAccess {
 
 // Call at every 10 ms button poll: reads serial commands and advances running checks.
 void poll(UiAccess& ui);
+
+// debug::Event::kEepromDump records from the debug ring; prints the table after the last row.
+void onEepromDumpRecord(const debug::Record& record);
 
 }  // namespace debug_console
 

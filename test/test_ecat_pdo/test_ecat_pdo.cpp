@@ -26,7 +26,8 @@ uint16_t u16At(const uint8_t* image, size_t offset) {
 }
 
 // Sensor, arbiter and handshake wired like the acquisition cycle (burst, PLC command,
-// arbiter, outcome, input image); the sensor is operational unless `operational` is false.
+// arbiter, input image packed with the state the sample was read with, then the outcome);
+// the sensor is operational unless `operational` is false.
 struct Device {
     fake::Senm3dx chip;
     senm3dx::Driver driver{chip};
@@ -52,22 +53,22 @@ struct Device {
             arb.submit(command);
         }
         const arbiter::CycleResult result = arb.runCycle(operational, raw.status);
-        if (result.outcome.isDone && result.outcome.source == arbiter::Source::kPlc) {
-            handshake.onOutcome(result.outcome.tag, result.outcome.isError);
-        }
         const bool valid = plausible && result.isSampleValid;
         const conversion::Coefficients coefficients = conversion::coefficientsFrom({calStatus, {}});
         InputData data{};
-        data.measurement = conversion::convert(coefficients, raw, arb.state(), valid);
+        data.measurement = conversion::convert(coefficients, raw, result.sampleState, valid);
         data.raw = raw;
         data.sampleCounter = counter++;
-        data.state = arb.state();
+        data.state = result.sampleState;
         data.isDataValid = valid;
         data.isSensorOperational = operational;
         data.calStatus = calStatus;
         data.isCmdError = handshake.isCmdError();
         data.cmdAck = handshake.cmdAck();
         packInputs(data, inputImage);
+        if (result.outcome.isDone && result.outcome.source == arbiter::Source::kPlc) {
+            handshake.onOutcome(result.outcome.tag, result.outcome.isError);
+        }
     }
 
     void run(int cycles) {
@@ -288,6 +289,42 @@ void test_sensor_without_calibration_flags() {
     TEST_ASSERT_EQUAL(0, dev->flags() & 0x80);
 }
 
+// --- 9.9 sample published with the state it was read with ---
+
+// The cycle that writes G15 still reads its sample at G3000: 1 mT, not 1000 counts / 6.
+void test_write_cycle_sample_keeps_old_gain() {
+    dev->chip.reg[0x0E] = senm3dx::kG3000;
+    dev->arb.adoptState(dev->driver.readChannelState());
+    dev->chip.setAdc(32768 + 1000, 32768, 32768, 23777);
+    dev->plcCommand(senm3dx::kG15, 0, 0, 0, 0x01);
+    bool isWriteSeen = false;
+    for (int i = 0; i < 30; ++i) {
+        const size_t writesBefore = dev->chip.writes.size();
+        dev->cycle();
+        if (dev->chip.writes.size() > writesBefore) {
+            isWriteSeen = true;
+            TEST_ASSERT_TRUE(dev->flags() & kFlagDataValid);
+            TEST_ASSERT_EQUAL(senm3dx::kG3000, dev->in(kOffGainX));
+            TEST_ASSERT_FLOAT_WITHIN(1e-4f, 1.0f, floatAt(dev->inputImage, kOffFieldX));
+        }
+    }
+    TEST_ASSERT_TRUE(isWriteSeen);
+    TEST_ASSERT_EQUAL(senm3dx::kG15, dev->in(kOffGainX));
+}
+
+// Following docs/twincat-integration.md, the PLC reads the state once CmdAck = CmdCounter;
+// it must already show the change (the enable write and the outcome share one cycle).
+void test_ack_arrives_with_new_channel_enable() {
+    dev->plcCommand(0, 0, 0, 0x05, 0x10);  // disable Y only
+    const uint8_t counter = dev->outputImage[kOffOutCmdCounter];
+    for (int i = 0; i < 10 && dev->in(kOffCmdAck) != counter; ++i) {
+        dev->cycle();
+    }
+    TEST_ASSERT_EQUAL(counter, dev->in(kOffCmdAck));
+    TEST_ASSERT_EQUAL_HEX8(0x05, dev->in(kOffChannelEnable));
+    TEST_ASSERT_TRUE(isnan(floatAt(dev->inputImage, kOffFieldY)));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_image_sizes);
@@ -306,5 +343,7 @@ int main() {
     RUN_TEST(test_sample_counter_runs_during_gain_gap);
     RUN_TEST(test_sensor_lost_flags);
     RUN_TEST(test_sensor_without_calibration_flags);
+    RUN_TEST(test_write_cycle_sample_keeps_old_gain);
+    RUN_TEST(test_ack_arrives_with_new_channel_enable);
     return UNITY_END();
 }

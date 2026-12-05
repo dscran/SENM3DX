@@ -17,7 +17,13 @@ enum class Event : uint16_t {
     kEcatState = 4,      // a = EasyCAT MainTask status
     kCalibration = 5,    // a = calblock::Status
     kRawFrame = 6,       // a = frameHeader(), b/c = 8 frame bytes from packBytes()
+    kEepromDump = 7,     // a = index of the 8 EEPROM bytes in b/c (0-248), or
+                         // kEepromDumpFailed with b = failing index, c = EepromDumpFailure
 };
+
+// Sensor EEPROM dump (serial 'e'), 8 bytes per record.
+constexpr int32_t kEepromDumpFailed = -1;
+enum class EepromDumpFailure : int32_t { kNoAck = 1, kBusyTimeout = 2, kNotOperational = 3 };
 
 // Raw SPI frames for the debug console, 8 bytes per record.
 enum class RawFrame : uint8_t { kBurst = 1, kEeprom = 2, kEepromSkippedBusy = 3 };

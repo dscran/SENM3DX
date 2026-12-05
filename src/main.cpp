@@ -26,6 +26,7 @@ esp_reset_reason_t resetReason = ESP_RST_UNKNOWN;
 std::atomic<bool> injectImplausibleFrames{false};
 std::atomic<bool> hangAcquisition{false};
 std::atomic<bool> requestRawDump{false};
+std::atomic<bool> requestEepromDump{false};
 #endif
 
 }  // namespace app

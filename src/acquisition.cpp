@@ -14,6 +14,7 @@
 #include "conversion.h"
 #include "ecat_pdo.h"
 #include "ecat_port.h"
+#include "eeprom_dump.h"
 #include "envelope.h"
 #include "hspi_transport.h"
 #include "senm3dx_driver.h"
@@ -192,13 +193,13 @@ void pollPlcCommand() {
     }
 }
 
-void exchangeProcessData(const senm3dx::RawSample& raw, const conversion::Measurement& measurement,
-                         bool isValid) {
+void exchangeProcessData(const senm3dx::RawSample& raw, const senm3dx::ChannelState& sampleState,
+                         const conversion::Measurement& measurement, bool isValid) {
     ecat_pdo::InputData data{};
     data.measurement = measurement;
     data.raw = raw;
     data.sampleCounter = sampleCounter;
-    data.state = commandArbiter.state();
+    data.state = sampleState;
     data.isDataValid = isValid;
     data.isSensorOperational = sensorLink.isOperational();
     data.calStatus = snapshot.calStatus;
@@ -225,11 +226,12 @@ void exchangeProcessData(const senm3dx::RawSample& raw, const conversion::Measur
     pollPlcCommand();
 }
 
-void publishSnapshot(const senm3dx::RawSample& raw, const conversion::Measurement& measurement, bool isValid) {
+void publishSnapshot(const senm3dx::RawSample& raw, const senm3dx::ChannelState& sampleState,
+                     const conversion::Measurement& measurement, bool isValid) {
     snapshot.isDataValid = isValid;
     snapshot.measurement = measurement;
     snapshot.raw = raw;
-    snapshot.state = commandArbiter.state();
+    snapshot.state = sampleState;
     snapshot.linkState = sensorLink.state();
     snapshot.ecatStatus = ecatStatus;
     snapshot.isEcatPresent = app::isEcatPresent;
@@ -265,12 +267,60 @@ void dumpRawFrames() {
     sensor.readEepromFrame(senm3dx::SensorLink::kChipIdAddress, eeprom, sizeof(eeprom));
     logRawFrame(debug::RawFrame::kEeprom, eeprom, sizeof(eeprom));
 }
+
+// Sensor EEPROM dump (serial 'e'): one byte per cycle, 8 bytes per debug record.
+senm3dx::EepromDump eepromDump;
+
+void failEepromDump(debug::EepromDumpFailure failure) {
+    eepromDump.abort();
+    log(debug::Event::kEepromDump, debug::kEepromDumpFailed, static_cast<int32_t>(eepromDump.count()),
+        static_cast<int32_t>(failure));
+}
+
+debug::EepromDumpFailure dumpFailureOf(senm3dx::EepromDump::Failure failure) {
+    return failure == senm3dx::EepromDump::Failure::kBusyTimeout ? debug::EepromDumpFailure::kBusyTimeout
+                                                                 : debug::EepromDumpFailure::kNoAck;
+}
+
+// `isEepromFree`: no other EEPROM frame this cycle (identification, raw dump), so this cycle
+// has at most one EEPROM read.
+void advanceEepromDump(uint8_t status, bool isEepromFree) {
+    if (app::requestEepromDump.exchange(false)) {
+        eepromDump.start();
+    }
+    if (!eepromDump.isRunning()) {
+        return;
+    }
+    if (!sensorLink.isOperational()) {
+        failEepromDump(debug::EepromDumpFailure::kNotOperational);
+        return;
+    }
+    if (!isEepromFree) {
+        return;
+    }
+    using Step = senm3dx::EepromDump::Step;
+    const Step step = eepromDump.runCycle(sensor, status);
+    if (step == Step::kFailed) {
+        failEepromDump(dumpFailureOf(eepromDump.failure()));
+        return;
+    }
+    const bool isRowComplete = (step == Step::kRead || step == Step::kDone) &&
+                               eepromDump.count() % debug::kRawBytesPerRecord == 0;
+    if (isRowComplete) {
+        const size_t index = eepromDump.count() - debug::kRawBytesPerRecord;
+        const uint8_t* row = &eepromDump.bytes()[index];
+        log(debug::Event::kEepromDump, static_cast<int32_t>(index), debug::packBytes(row, 4),
+            debug::packBytes(row + 4, 4));
+    }
+}
 #endif
 
 void runCycle() {
 #ifdef SENM3DX_DEBUG
+    bool isEepromFree = sensorLink.isOperational();  // identifying reads the EEPROM itself
     if (app::requestRawDump.exchange(false)) {
         dumpRawFrames();
+        isEepromFree = false;
     }
     const bool isInjecting = app::injectImplausibleFrames.load(std::memory_order_relaxed);
     sensor.setInjectImplausibleFrames(isInjecting);
@@ -286,24 +336,31 @@ void runCycle() {
         onBecameOperational();
     }
     trackLinkState();
+#ifdef SENM3DX_DEBUG
+    advanceEepromDump(link.sample.status, isEepromFree);
+#endif
 
     drainPanelCommands();
     const bool isOperational = sensorLink.isOperational();
     const arbiter::CycleResult result = commandArbiter.runCycle(isOperational, link.sample.status);
-    handleOutcome(result.outcome);
 
+    // The sample is converted, packed and published with the state it was read with
+    // (result.sampleState); a write in this cycle applies from the next sample on.
     const bool isValid = isOperational && link.isPlausible && result.isSampleValid;
     const conversion::Measurement measurement =
-        conversion::convert(coefficients, link.sample, commandArbiter.state(), isValid);
+        conversion::convert(coefficients, link.sample, result.sampleState, isValid);
     envelopes.add(measurement, isValid);
 #ifdef SENM3DX_DEBUG
     traceSample(isValid, !result.isSampleValid);
 #endif
 
-    exchangeProcessData(link.sample, measurement, isValid);
+    exchangeProcessData(link.sample, result.sampleState, measurement, isValid);
+    // After packing: CmdAck reaches the image together with the state the command left,
+    // which is the next cycle's sampleState.
+    handleOutcome(result.outcome);
     ++sampleCounter;
     ++snapshot.sampleCount;
-    publishSnapshot(link.sample, measurement, isValid);
+    publishSnapshot(link.sample, result.sampleState, measurement, isValid);
 }
 
 void recordTiming(uint32_t pendingTicks, uint32_t cycleUs) {

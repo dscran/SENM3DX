@@ -27,6 +27,7 @@ extern esp_reset_reason_t resetReason;  // read once in setup()
 extern std::atomic<bool> injectImplausibleFrames;
 extern std::atomic<bool> hangAcquisition;
 extern std::atomic<bool> requestRawDump;  // one raw burst + EEPROM frame into the debug ring
+extern std::atomic<bool> requestEepromDump;  // all 256 sensor EEPROM bytes into the debug ring
 #endif
 
 }  // namespace app

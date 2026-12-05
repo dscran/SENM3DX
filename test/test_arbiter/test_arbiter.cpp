@@ -299,6 +299,39 @@ void test_no_refresh_while_command_runs() {
     TEST_ASSERT_EQUAL(2, arb->state().gain[kAxisX]);
 }
 
+// --- 9.9 state a sample was read with ---
+
+void test_write_cycle_reports_state_before_write() {
+    arb->submit(plcGain(1, kAxisX, senm3dx::kG15));
+    for (int i = 0; i < 5; ++i) {
+        const size_t writesBefore = chip.writes.size();
+        const CycleResult result = cycle();
+        if (chip.writes.size() > writesBefore) {
+            TEST_ASSERT_TRUE(result.isSampleValid);
+            TEST_ASSERT_EQUAL(senm3dx::kG3000, result.sampleState.gain[kAxisX]);
+            TEST_ASSERT_EQUAL(senm3dx::kG15, arb->state().gain[kAxisX]);
+            return;
+        }
+    }
+    TEST_FAIL_MESSAGE("no gain write");
+}
+
+// OFF -> G3000: the enable write comes in the cycle that finishes the command, after that
+// cycle's sample was read with the channel still off.
+void test_enable_cycle_reports_axis_still_off() {
+    setChipState(3, 0, 0, senm3dx::kAllAxesMask & ~senm3dx::axisBit(kAxisX));
+    arb->submit(panelCycleGain(kAxisX));
+    for (int i = 0; i < 20; ++i) {
+        const CycleResult result = cycle();
+        if (result.outcome.isDone) {
+            TEST_ASSERT_FALSE(result.sampleState.isEnabled(kAxisX));
+            TEST_ASSERT_TRUE(arb->state().isEnabled(kAxisX));
+            return;
+        }
+    }
+    TEST_FAIL_MESSAGE("command not done");
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_gain_cycle_sequence);
@@ -323,5 +356,7 @@ int main() {
     RUN_TEST(test_enable_read_back_mismatch_is_error);
     RUN_TEST(test_external_change_adopted_within_100ms);
     RUN_TEST(test_no_refresh_while_command_runs);
+    RUN_TEST(test_write_cycle_reports_state_before_write);
+    RUN_TEST(test_enable_cycle_reports_axis_still_off);
     return UNITY_END();
 }

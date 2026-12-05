@@ -11,6 +11,7 @@
 #include "app.h"
 #include "arbiter.h"
 #include "debug_stats.h"
+#include "eeprom_dump.h"
 #include "format.h"
 #include "fw_version.h"
 #include "reset_reason.h"
@@ -343,6 +344,72 @@ void sampleButtonLevels() {
     }
 }
 
+// --- sensor EEPROM dump ('e') ---
+
+constexpr size_t kEepromRows = senm3dx::kEepromSize / debug::kRawBytesPerRecord;  // 8-byte records
+constexpr size_t kEepromBytesPerLine = 16;
+
+uint8_t eepromBytes[senm3dx::kEepromSize] = {};
+bool isEepromRowReceived[kEepromRows] = {};
+size_t eepromRowsReceived = 0;
+
+void resetEepromDump() {
+    for (bool& isReceived : isEepromRowReceived) {
+        isReceived = false;
+    }
+    eepromRowsReceived = 0;
+}
+
+void startEepromDump() {
+    resetEepromDump();
+    app::requestEepromDump.store(true);
+    Serial.println("EEPROM dump: reading 256 bytes, one per cycle");
+}
+
+const char* eepromDumpFailureLabel(debug::EepromDumpFailure failure) {
+    switch (failure) {
+        case debug::EepromDumpFailure::kNoAck: return "no_ack";
+        case debug::EepromDumpFailure::kBusyTimeout: return "busy_timeout";
+        case debug::EepromDumpFailure::kNotOperational: return "sensor_not_operational";
+    }
+    return "?";
+}
+
+void printEepromLine(size_t lineStart) {
+    Serial.printf("  0x%03X:", static_cast<unsigned>(senm3dx::kEepromFirstAddress + lineStart));
+    for (size_t i = lineStart; i < lineStart + kEepromBytesPerLine; ++i) {
+        if (isEepromRowReceived[i / debug::kRawBytesPerRecord]) {
+            Serial.printf(" %02X", eepromBytes[i]);
+        } else {
+            Serial.print(" --");  // record dropped from the debug ring
+        }
+    }
+    Serial.println();
+}
+
+void printEepromSummary() {
+    const uint8_t sum = senm3dx::byteSum(eepromBytes, senm3dx::kEepromSize);
+    const uint8_t key = eepromBytes[senm3dx::kEepromKeyIndex];
+    const uint8_t checksum = eepromBytes[senm3dx::kEepromChecksumIndex];
+    Serial.printf("  sum of all 256 bytes mod 256 = 0x%02X (%s)\n", sum,
+                  sum == 0 ? "checksum ok" : "checksum error");
+    Serial.printf("  key 0x1FE = 0x%02X (%s)\n", key, key == senm3dx::kEepromKeyValid ? "valid" : "expected 0xA5");
+    Serial.printf("  checksum 0x1FF = 0x%02X, for sum 0: 0x%02X\n", checksum, senm3dx::expectedChecksum(eepromBytes));
+}
+
+void printEepromDump() {
+    Serial.println("EEPROM dump 0x100-0x1FF:");
+    for (size_t line = 0; line < senm3dx::kEepromSize; line += kEepromBytesPerLine) {
+        printEepromLine(line);
+    }
+    if (eepromRowsReceived == kEepromRows) {
+        printEepromSummary();
+    } else {
+        Serial.printf("  %lu of %lu records lost (debug ring full), no sum\n", ul(kEepromRows - eepromRowsReceived),
+                      ul(kEepromRows));
+    }
+}
+
 // --- command dispatch ---
 
 void printHelp() {
@@ -351,7 +418,8 @@ void printHelp() {
         "checks:   a A1/A3 rate + display (10 s), l A7 loss/recovery, q A5 command queue, w B6 write frames,\n"
         "          t toggle tightened thresholds (checks must FAIL)\n"
         "faults:   f implausible frames on/off, h hang acquisition (watchdog reset)\n"
-        "diag:     r raw burst + EEPROM frames, b button pin levels for 3 s");
+        "diag:     r raw burst + EEPROM frames, b button pin levels for 3 s,\n"
+        "          e sensor EEPROM dump (256 bytes, sum, key)");
 }
 
 void handleCommand(char command, UiAccess& ui) {
@@ -376,12 +444,39 @@ void handleCommand(char command, UiAccess& ui) {
             break;
         case 'r': app::requestRawDump.store(true); break;
         case 'b': startButtonDump(); break;
+        case 'e': startEepromDump(); break;
         case '?': printHelp(); break;
         default: break;
     }
 }
 
 }  // namespace
+
+void onEepromDumpRecord(const debug::Record& record) {
+    if (record.a == debug::kEepromDumpFailed) {
+        Serial.printf("EEPROM dump FAILED at 0x%03X: %s\n",
+                      static_cast<unsigned>(senm3dx::kEepromFirstAddress + static_cast<size_t>(record.b)),
+                      eepromDumpFailureLabel(static_cast<debug::EepromDumpFailure>(record.c)));
+        resetEepromDump();
+        return;
+    }
+    const size_t index = static_cast<size_t>(record.a);
+    if (index + debug::kRawBytesPerRecord > senm3dx::kEepromSize) {
+        return;
+    }
+    for (size_t i = 0; i < debug::kRawBytesPerRecord; ++i) {
+        eepromBytes[index + i] = debug::unpackByte(i < 4 ? record.b : record.c, i % 4);
+    }
+    const size_t row = index / debug::kRawBytesPerRecord;
+    if (!isEepromRowReceived[row]) {
+        isEepromRowReceived[row] = true;
+        ++eepromRowsReceived;
+    }
+    if (row == kEepromRows - 1) {
+        printEepromDump();
+        resetEepromDump();
+    }
+}
 
 void poll(UiAccess& ui) {
     while (Serial.available() > 0) {

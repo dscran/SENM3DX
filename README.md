@@ -92,6 +92,7 @@ pio run -e esp32_debug -t upload && pio device monitor
 | `h` | hang the acquisition task (watchdog reset) |
 | `r` | one raw burst frame and one raw 64-byte EEPROM read frame in hex |
 | `b` | raw button pin levels for 3 s |
+| `e` | sensor EEPROM dump: all 256 bytes (0x100-0x1FF, one read per cycle, read-only) as a hex table, with the byte sum mod 256 (0 = ASIC checksum ok), the key at 0x1FE and the checksum byte that would make the sum 0 |
 
 Checks print one line `CHECK <id> PASS|FAIL key=value ...`; the criteria are in
 `docs/verification.md`. The release build (`esp32`) contains none of this.

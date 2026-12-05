@@ -80,7 +80,7 @@ void Arbiter::adoptState(const ChannelState& state) {
 }
 
 CycleResult Arbiter::runCycle(bool isSensorOperational, uint8_t status) {
-    CycleResult result{true, notDone()};
+    CycleResult result{true, state_, notDone()};
     if (phase_ != Phase::kIdle && !isSensorOperational) {
         phase_ = Phase::kIdle;
         result.outcome = finish(true);  // sensor lost while the command was running

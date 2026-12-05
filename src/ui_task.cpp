@@ -310,6 +310,11 @@ void printDebugRecord(const debug::Record& record) {
         case debug::Event::kRawFrame:
             printRawFrame(record);
             return;
+#ifdef SENM3DX_DEBUG
+        case debug::Event::kEepromDump:
+            debug_console::onEepromDumpRecord(record);
+            return;
+#endif
         case debug::Event::kLinkState:
             Serial.printf("[%lu] sensor %s (last failure: %s)\n", sample,
                           ui::linkStateLabel(static_cast<senm3dx::LinkState>(record.a)),

@@ -42,6 +42,10 @@ struct Outcome {
 
 struct CycleResult {
     bool isSampleValid;  // false inside a gain-switch window
+    // State in effect when this cycle's sample was read, i.e. before this cycle's writes.
+    // Convert and publish the sample with this, not with state(): in the cycle that writes a
+    // new gain, the sample still belongs to the old gain.
+    senm3dx::ChannelState sampleState;
     Outcome outcome;
 };
 
