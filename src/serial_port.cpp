@@ -308,19 +308,17 @@ void respondCalibration(const service::Result& eeprom) {
     writeTerminal(writer.line());
 }
 
-void respondToResult() {
-    if (pending.running == Running::kCommand) {
-        respondCommand(result);
-        return;
-    }
-    if (pending.kind == Kind::kMeas) {
-        respondMeasurement(result.measure);
-        return;
+// `requestKind`: the request the result answers (it selects the EEPROM response format).
+void respondToResult(Kind requestKind) {
+    switch (result.kind) {
+        case service::ResultKind::kCommand: respondCommand(result); return;
+        case service::ResultKind::kMeasure: respondMeasurement(result.measure); return;
+        case service::ResultKind::kEeprom: break;
     }
     if (!checkEepromRead(result)) {
         return;
     }
-    switch (pending.kind) {
+    switch (requestKind) {
         case Kind::kCal: respondCalibration(result); break;
 #ifdef SENM3DX_DEBUG
         case Kind::kDbgEeprom:
@@ -340,7 +338,7 @@ void pollResults() {
             continue;  // late result of an aborted request
         }
         pending.running = Running::kNone;
-        respondToResult();
+        respondToResult(pending.kind);
     }
 }
 

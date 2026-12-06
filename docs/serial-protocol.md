@@ -24,6 +24,9 @@ archived `openspec/changes/serial-interface/specs/serial-interface/spec.md`).
   port.open()
   ```
 
+- `tools/serial_capture.py` is a minimal client: it opens the port this way, sends
+  requests in a loop and reports every response line that is not plain ASCII in hex
+  (`--log` keeps all received lines).
 - **Resync** after opening the port or after an error on the host side: send an empty line,
   discard everything received for ~50 ms, then send `*IDN?` and wait for its `OK` line.
   Output from before the firmware starts (boot ROM, libraries during startup) has no `#`

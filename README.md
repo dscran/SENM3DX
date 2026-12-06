@@ -126,5 +126,6 @@ Calibration block test vectors (`test/vectors/calblock/`) are regenerated with
 | `lib/` | firmware modules, see `lib/README.md` |
 | `test/` | host unit tests, simulated sensor, shared test vectors |
 | `esi/` | EasyCAT device description (Easy Configurator project, header, EEPROM image, ESI) |
+| `tools/` | host scripts: `serial_capture.py` sends requests and checks the raw serial responses |
 | `docs/` | calibration block format, TwinCAT integration, hardware verification |
 | `openspec/` | specifications and design |
