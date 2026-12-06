@@ -74,7 +74,8 @@ startup banner (`# SENM3Dx controller <version>, reset reason: <reason>`).
 The USB serial port speaks a line-based request/response protocol (one request, one
 response; `OK ...` or `ERR <code>` ends every response; unsolicited lines start with `#`).
 Full description with examples: [`docs/serial-protocol.md`](docs/serial-protocol.md).
-Hosts must open the port with DTR/RTS deasserted, or the ESP32 resets.
+Hosts open the port with DTR/RTS left asserted (pyserial's default); deasserting them at
+open resets the ESP32.
 
 | Command | Action |
 |---|---|

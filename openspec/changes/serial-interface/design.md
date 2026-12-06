@@ -109,7 +109,7 @@ Thresholds stay in one table in the debug module, documented in `docs/verificati
 
 ## Risks / Trade-offs
 
-- [Opening the port resets the ESP32] Linux raises DTR/RTS on open, which this board's auto-reset circuit turns into a reset (the reason for `monitor_rts = 0`). -> Document for host clients: open with DTR/RTS deasserted (pyserial: set `dtr`/`rts` before `open()`), then resync.
+- [Opening the port resets the ESP32] This board's auto-reset circuit resets the ESP32 while RTS alone is asserted. Linux asserts DTR and RTS together on open; a client that then deasserts them (pyserial with `dtr`/`rts` set to `False` before `open()` clears DTR first) passes through that state (bench 2026-12-06: every such open reset the board). -> Document for host clients: leave DTR/RTS asserted (pyserial default), then resync.
 - [Garbled bytes on the USB-serial line (seen on the jumper-wire bench)] -> No line checksum: a garbled request fails to parse (`ERR unknown_command`/`invalid_argument`) and nothing in this change writes the sensor EEPROM; a garbled response fails to parse on the host, which retries. The calibration write change adds its own CRC-checked two-phase commit.
 - [Startup output is not `#`-prefixed] Boot ROM lines and anything before `Serial.begin()`. -> Host resync rule: send an empty line, discard input, then `*IDN?`.
 - [Losing the EasyCAT startup lines] -> Reported by `DBG:INFO` and logged on failure.

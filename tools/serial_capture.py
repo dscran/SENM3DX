@@ -20,7 +20,10 @@ import serial
 
 BAUD_RATE = 115200
 READ_TIMEOUT_S = 0.01
-RESYNC_SETTLE_S = 0.05
+# Resync discards input until the line has been quiet this long; the first open after
+# flashing can deliver a burst of stale data (docs/verification.md, note 2).
+RESYNC_QUIET_S = 0.1
+RESYNC_MAX_S = 2.0
 DEFAULT_RESPONSE_TIMEOUT_S = 15.0  # MEAS? 10000 takes 10 s
 # A garbled line may have lost its OK/ERR prefix: without a further line within this time,
 # it is taken as the end of the response.
@@ -53,15 +56,13 @@ class Counts:
 
 
 def open_port(name: str) -> serial.Serial:
-    """Opens the port without asserting DTR/RTS: on this board they reset the ESP32."""
-    port = serial.Serial()
-    port.port = name
-    port.baudrate = BAUD_RATE
-    port.timeout = READ_TIMEOUT_S
-    port.dtr = False
-    port.rts = False
-    port.open()
-    return port
+    """Opens the port without resetting the ESP32.
+
+    DTR and RTS keep pyserial's default (asserted). Setting them False before open() resets
+    the board: Linux asserts both on open, pyserial then clears DTR before RTS, and RTS
+    asserted alone pulls EN low.
+    """
+    return serial.Serial(name, BAUD_RATE, timeout=READ_TIMEOUT_S)
 
 
 class LineReader:
@@ -176,11 +177,23 @@ def run_request(
             return
 
 
-def resync(port: serial.Serial) -> None:
-    """Empty line, discard pending input (docs/serial-protocol.md, host notes)."""
+def resync(port: serial.Serial) -> int:
+    """Empty line, then discards input until the line is quiet (docs/serial-protocol.md).
+
+    Returns the number of discarded bytes.
+    """
     send(port, "")
-    time.sleep(RESYNC_SETTLE_S)
-    port.reset_input_buffer()
+    deadline = time.monotonic() + RESYNC_MAX_S
+    quiet_since = time.monotonic()
+    discarded = 0
+    while time.monotonic() - quiet_since < RESYNC_QUIET_S:
+        if time.monotonic() > deadline:
+            break
+        chunk = port.read(port.in_waiting or 1)
+        if chunk:
+            discarded += len(chunk)
+            quiet_since = time.monotonic()
+    return discarded
 
 
 def print_summary(counts: Counts) -> None:
@@ -223,7 +236,9 @@ def main() -> int:
     log_file = open(args.log, "w") if args.log else None
     counts = Counts()
     with open_port(args.port) as port:
-        resync(port)
+        discarded = resync(port)
+        if discarded:
+            print(f"resync: discarded {discarded} bytes")
         reader = LineReader(port, log_file)
         run_request(reader, port, "*IDN?", 0, counts, args.timeout)
         for index in range(1, args.count + 1):

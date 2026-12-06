@@ -128,7 +128,7 @@ Change `serial-interface`; protocol in `docs/serial-protocol.md`. Release build 
 | S1 | UART interrupt on core 0 | Build `esp32_debug` with `-D SENM3DX_INTR_DUMP` added to `build_flags`: the `esp_intr_dump()` table after the banner lists the UART0 interrupt on CPU 0. For comparison the same flag on the v1 commit (Serial started in `setup()`) shows CPU 1. Banner `# SENM3Dx controller ...` appears; `DBG:INFO` shows `serial_core=0`. | 3.1 | |
 | S2 | Framing and busy | `*IDN?` answers exactly one `OK` line. During `MEAS? 5000`: `STAT?` -> `ERR busy`, the measurement still answers. A `#` log line during `MEAS? 5000` (debug build: press the page or axis button, which logs `# button press: ...` without changing the sensor state) arrives as its own line, and the measurement still answers. `stat?` with CRLF works; a 300-character line -> `ERR line_too_long`, next line normal. | 3.2 | |
 | S3 | IDN, HELP, STAT | `STAT?` shows `gain=` changed after a PLC gain change. `HELP?` on the release build lists no `DBG:` command; `DBG:STATS` on the release build -> `ERR unknown_command`. | 3.3 | |
-| S4 | MEAS? | Fixed field: `MEAS? 1000` answers after ~1 s with `n=1000 valid=1000`, mT means agree with the FIELD page. Panel gain press during `MEAS? 5000` -> `ERR state_changed`. `ABORT` during `MEAS? 10000` -> `ERR aborted`, `OK`. No sensor: `MEAS? 100` -> `ERR not_operational`. Sensor lost during the measurement -> `#` loss line and `ERR sensor_lost n=<count>` (see note 1). | 3.4 | Partial 2026-12-06 (`c0da567-dirty`): `MEAS? 100` -> `OK n=100 valid=100 ...`, means consistent with the conversion (Y at G150: (33678 - 32768) / 60 = 15.17 mT). Raw std 58-152 counts on all channels incl. temperature (0.34 degC in 100 ms). Nine `MEAS? 1000` runs: std stable (X 106-116, Y 54-56, Z 134-146, T 68-74 counts) -> steady noise, not isolated corrupted frames; PLC traces pending. Two of the nine responses arrived with the first 32 bytes replaced by 64 garbage bytes (serial issue, under investigation). Rest open |
+| S4 | MEAS? | Fixed field: `MEAS? 1000` answers after ~1 s with `n=1000 valid=1000`, mT means agree with the FIELD page. Panel gain press during `MEAS? 5000` -> `ERR state_changed`. `ABORT` during `MEAS? 10000` -> `ERR aborted`, `OK`. No sensor: `MEAS? 100` -> `ERR not_operational`. Sensor lost during the measurement -> `#` loss line and `ERR sensor_lost n=<count>` (see note 1). | 3.4 | Partial 2026-12-06 (`c0da567-dirty`): `MEAS? 100` -> `OK n=100 valid=100 ...`, means consistent with the conversion (Y at G150: (33678 - 32768) / 60 = 15.17 mT). Raw std 58-152 counts on all channels incl. temperature (0.34 degC in 100 ms). Nine `MEAS? 1000` runs: std stable (X 106-116, Y 54-56, Z 134-146, T 68-74 counts) -> steady noise, not isolated corrupted frames; PLC traces pending. Two of the nine responses arrived with their first chunk replaced by garbage bytes: fault on the USB side, see note 2. Rest open |
 | S5 | GAIN, CHEN | `GAIN Y 3` -> `OK gain=<x>,3,<z> ...`, TwinCAT GainY 3; a following PLC command wins. `GAIN X 5` -> `ERR invalid_argument`. No sensor: `CHEN 7` -> `ERR not_operational`. | 3.5 | Partial 2026-12-06: `gain x 1`, `gain y 2`, `gain z 1` -> `OK gain=... chen=7` with the read-back state (unchanged gains complete without a write). First firmware answered GAIN with an EEPROM-format line (dispatch bug, fixed). PLC-wins, `GAIN X 5`, `CHEN 7` without sensor open |
 | S6 | EEPROM?, CAL? | `EEPROM? 0x100 256` -> 512 hex digits, their byte sum equals `sum=` (and matches B7). `CAL?` -> `status=` and `block=` (120 hex digits). `EEPROM? 0x1F0 32` -> `ERR invalid_argument`. Debug build afterwards: `DBG:CHECK B6` -> `PASS`, `write_frames` unchanged by the reads. | 3.6 | |
 | S7 | Protocol document | Run every example of `docs/serial-protocol.md` and compare the response format. | 3.7 | |
@@ -140,3 +140,28 @@ Change `serial-interface`; protocol in `docs/serial-protocol.md`. Release build 
 Note 1 (S4, sensor lost during `MEAS?`): task 3.4 asks for `DBG:FAULT FRAMES ON` during
 `MEAS? 5000`, but the one-request rule answers it with `ERR busy`. Open question; the
 `sensor_lost` path is covered by the host test `test_loss_after_400_samples` until then.
+
+
+Note 2 (serial link, 2026-12-06, `b90ad9a`): about 500 requests in 10 runs of
+`tools/serial_capture.py` (`MEAS? 100` every ~1 s) on a Debian 12 PC, CP210x directly on an
+xHCI root port (no hub, no VM), no kernel messages. Three separate effects:
+
+- Port open resets the ESP32 when the client deasserts DTR/RTS: with `dtr = rts = False`
+  set before `open()` every open showed the `power-on` banner (4 of 4 kept runs), with
+  pyserial's defaults (both asserted) none did (0 of 5). Linux asserts both on open and
+  pyserial then clears DTR before RTS; RTS asserted alone pulls EN low. The script and
+  `docs/serial-protocol.md` now leave both asserted. `pio device monitor` with
+  `monitor_dtr = 0` / `monitor_rts = 0` reset the same way (5 of 5 opens, `power-on`);
+  without them no reset, so `platformio.ini` no longer sets them.
+- First open after `pio run -t upload`: 2 of 3 runs received ~11 kB within milliseconds,
+  impossible at 115200 baud: a 24-byte chunk of `78 f8 80 00` bytes (115200-baud text
+  sampled at 4x the rate, i.e. the adapter still at the upload baud rate when the new
+  firmware booted), then 32-byte chunks of real text (boot ROM line, banner, the `*IDN?`
+  answer), each repeated hundreds to thousands of times. Not seen without a flash (0 of 6).
+  The script's resync now discards input until the line is quiet.
+- Random, independent of flash and reset: 2 of about 500 responses (and 2 of 9 in the
+  earlier `pio device monitor` session) had their first 32-byte chunk replaced by exactly
+  64 x `0xFF` (one full USB packet), rest intact. A UART error cannot replace a 32-byte
+  chunk by a 64-byte one, so the fault is on the USB side (adapter, cable, port). Open: try
+  another port and cable with local access. Hosts check each response and repeat
+  (`docs/serial-protocol.md`, port notes).

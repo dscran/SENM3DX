@@ -8,29 +8,31 @@ archived `openspec/changes/serial-interface/specs/serial-interface/spec.md`).
 ## Port
 
 - 115200 baud, 8N1, no flow control.
-- **Open the port with DTR and RTS deasserted.** On this board the USB-serial adapter's
-  DTR/RTS lines drive EN and GPIO0; Linux asserts both when a port is opened, which resets
-  the ESP32 (`pio device monitor` is configured with `monitor_dtr = 0`, `monitor_rts = 0`
-  for the same reason). pyserial:
+- **Leave DTR and RTS asserted when opening the port** (pyserial's default). On this board
+  the USB-serial adapter's DTR/RTS lines drive EN and GPIO0 through the usual auto-reset
+  circuit: both asserted or both deasserted is harmless, RTS asserted alone resets the
+  ESP32. Linux asserts both when the port opens; setting `dtr`/`rts` to `False` before
+  `open()` then resets the board, because pyserial clears DTR before RTS. pyserial:
 
   ```python
   import serial
-  port = serial.Serial()
-  port.port = "/dev/ttyUSB0"
-  port.baudrate = 115200
-  port.timeout = 2
-  port.dtr = False   # set before open()
-  port.rts = False
-  port.open()
+  port = serial.Serial("/dev/ttyUSB0", 115200, timeout=2)  # DTR/RTS untouched: no reset
   ```
 
 - `tools/serial_capture.py` is a minimal client: it opens the port this way, sends
   requests in a loop and reports every response line that is not plain ASCII in hex
   (`--log` keeps all received lines).
 - **Resync** after opening the port or after an error on the host side: send an empty line,
-  discard everything received for ~50 ms, then send `*IDN?` and wait for its `OK` line.
-  Output from before the firmware starts (boot ROM, libraries during startup) has no `#`
-  prefix and is not part of the protocol.
+  discard everything received until the line has been quiet for ~100 ms, then send `*IDN?`
+  and wait for its `OK` line. Output from before the firmware starts (boot ROM, libraries
+  during startup) has no `#` prefix and is not part of the protocol. The first open after
+  flashing can deliver a burst of stale bytes (the adapter still at the upload baud rate
+  when the new firmware booted); waiting for a quiet line discards it.
+- **Check every response.** The USB link has been seen to replace a chunk of a response
+  with `0xFF` bytes (`docs/verification.md`, note 2). A response with a byte outside
+  printable ASCII (CR before LF allowed), or one that does not end with an `OK`/`ERR` line
+  within the expected time, is failed: resync and repeat the request. All queries are
+  safe to repeat; `GAIN`/`CHEN` set an absolute state and are safe as well.
 
 ## Framing
 
